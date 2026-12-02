@@ -38,7 +38,7 @@ $("clear").addEventListener("click", async () => {
 
 $("download").addEventListener("click", () => {
   const skip = $("skipSmall").checked ? "1" : "0";
-  const q = new URLSearchParams({ skipSmall: skip, name: $("zipName").value.trim() });
+  const q = new URLSearchParams({ skipSmall: skip, name: $("zipName").value.trim(), title: pageTitle });
   chrome.tabs.create({ url: chrome.runtime.getURL("download.html?" + q) });
   window.close();
 });
@@ -85,9 +85,11 @@ $("autoBtn").addEventListener("click", async () => {
 chrome.storage.local.get({ autoFinish: false }).then((s) => { $("autoFinish").checked = s.autoFinish; });
 $("autoFinish").addEventListener("change", (e) => chrome.storage.local.set({ autoFinish: e.target.checked }));
 
+let pageTitle = "";
+
 // ZIP name: remembered while you browse, emptied when the list is cleared.
 chrome.storage.local.get({ zipName: "" }).then((s) => { $("zipName").value = s.zipName; });
 $("zipName").addEventListener("input", (e) => chrome.storage.local.set({ zipName: e.target.value }));
 chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => {
-  if (t && t.title && /^https?:/.test(t.url || "")) $("zipName").placeholder = t.title.slice(0, 60);
+  if (t && t.title && /^https?:/.test(t.url || "")) { pageTitle = t.title; $("zipName").placeholder = t.title.split(/\s+[|–—]\s+/)[0].slice(0, 60); }
 });

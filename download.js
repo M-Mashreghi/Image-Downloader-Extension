@@ -5,7 +5,9 @@ const SKIP_SMALL = params.get("skipSmall") === "1";
 const AUTO = params.get("auto") === "1";                 // started by auto-scroll "download & close"
 const CLOSE_TAB = parseInt(params.get("closeTab") || "", 10);
 const cleanName = (v) => (v || "").replace(/\.zip$/i, "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 100);
-const TITLE = cleanName(params.get("title")).slice(0, 80);
+// "Book name - Full View | HathiTrust Digital Library" -> "Book name"
+const bookTitle = (t) => (t || "").split(/\s+[|–—]\s+/)[0].replace(/\s*-\s*(Full|Search[- ]?Only|Limited) View\s*$/i, "").replace(/[.\s…]+$/, "");
+const TITLE = cleanName(bookTitle(params.get("title"))).slice(0, 80);
 const NAME = cleanName(params.get("name"));               // the name typed in the popup
 const MIN_SIDE = 50;
 const CONCURRENCY = 6;
@@ -134,14 +136,10 @@ async function run() {
 
   const blob = zip.finish();
   const url = URL.createObjectURL(blob);
-  const filename = NAME ? `${NAME}.zip` : AUTO && TITLE ? `${TITLE}_${stamp()}.zip` : `images_${stamp()}.zip`;
+  const filename = NAME ? `${NAME}.zip` : TITLE ? `${TITLE}.zip` : `images_${stamp()}.zip`;
   if (AUTO) return autoSave(url, filename, n);
   // chrome.downloads keeps the exact name (including Persian/Arabic letters).
-  chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false }).catch(() => {
-    const a = document.createElement("a");
-    a.href = url; a.download = filename;
-    document.body.appendChild(a); a.click(); a.remove();
-  });
+  if (!(await saveZip(url, filename))) return;
 
   const mb = (blob.size / 1048576).toFixed(1);
   $("status").textContent = `Done! ${n} images saved to ${filename} (${mb} MB).`;
@@ -156,11 +154,34 @@ async function run() {
   done.style.display = "block";
 }
 
-// Save without asking, wait until the file is fully written, then clear the
+// Saves the ZIP, named after the typed name or the book title, without asking.
+// If neither is known, Chrome's Save As box opens so you can name it.
+// Returns the download id, or null if you cancelled.
+async function saveZip(url, filename) {
+  // Only ask when we don't know a good name (no typed name and no book title).
+  const askName = !NAME && !TITLE;
+  try {
+    // chrome.downloads keeps the exact name (including Persian/Arabic letters).
+    return await chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: askName });
+  } catch (e) {
+    if (/cancel/i.test(e.message || "")) {
+      $("status").textContent = "Saving was cancelled. Nothing was closed or cleared.";
+      return null;
+    }
+    const a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    return -1;
+  }
+}
+
+// Save, wait until the file is fully written, then clear the
 // list (ready for the next book) and close the scrolled page and this tab.
 async function autoSave(url, filename, n) {
   $("status").textContent = `Saving ${filename}…`;
-  const id = await chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false });
+  const id = await saveZip(url, filename);
+  if (!id) return;
+  if (id === -1) { $("status").textContent = `Saved ${filename}. (Tab left open.)`; return; }
   const state = await new Promise((resolve) => {
     const check = (d) => {
       if (d.id !== id || !d.state) return;

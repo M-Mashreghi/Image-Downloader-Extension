@@ -287,7 +287,18 @@
     chrome.storage.local.get({ autoFinish: false }).then((st) => { if (auto) auto.finish = st.autoFinish; });
     auto.badge = makeBadge(speedName);
     addEventListener("keydown", onKey, true);
-    auto.timer = setInterval(tick, 100);
+    // Book readers (e.g. HathiTrust) often open at the first text page, not the cover.
+    // Jump to the very top first, give the first pages time to load, then scroll down.
+    for (const t of targets) t.scrollTop = 0;
+    auto.badge.textContent = "⬆ Going to the first page…";
+    const me = auto;
+    setTimeout(() => {
+      if (auto !== me) return;
+      for (const t of targets) t.scrollTop = 0;
+      me.badge.textContent = "⬇ Auto-scrolling (" + speedName + ") – click or press Esc to stop";
+      me.stuckSince = Date.now();
+      me.timer = setInterval(tick, 100);
+    }, 3000);
     return { ok: true };
   }
 
