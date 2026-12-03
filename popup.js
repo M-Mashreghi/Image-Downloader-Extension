@@ -93,3 +93,5 @@ $("zipName").addEventListener("input", (e) => chrome.storage.local.set({ zipName
 chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => {
   if (t && t.title && /^https?:/.test(t.url || "")) { pageTitle = t.title; $("zipName").placeholder = t.title.split(/\s+[|–—]\s+/)[0].slice(0, 60); }
 });
+
+$("batchBtn").addEventListener("click", () => { chrome.tabs.create({ url: chrome.runtime.getURL("batch.html") }); window.close(); });

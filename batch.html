@@ -1,0 +1,61 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Image Collector – Batch crawl</title>
+<link rel="stylesheet" href="popup.css">
+<link rel="stylesheet" href="batch.css">
+</head>
+<body>
+<div class="wrap">
+  <header><img src="icons/on48.png" alt="" width="28" height="28"><h1>Batch crawl</h1></header>
+  <p class="hint">Opens each book one by one (from page 1), waits, auto-scrolls to the end, saves the ZIP with the book's name, then moves to the next. Keep the crawl window open and not minimized.</p>
+
+  <section class="card">
+    <h2>1. Which books</h2>
+    <div class="row">
+      <label><input type="radio" name="src" value="moodys" checked> Moody's list (<span id="mCount">0</span> volumes)</label>
+      <span class="pri">Priority:
+        <label><input type="checkbox" class="pr" value="1" checked> 1</label>
+        <label><input type="checkbox" class="pr" value="2" checked> 2</label>
+        <label><input type="checkbox" class="pr" value="3"> 3</label>
+        <label><input type="checkbox" class="pr" value="4"> 4</label>
+      </span>
+    </div>
+    <div class="row">
+      <label>From row <input type="number" id="fromRow" min="1" value="1"></label>
+      <label>to row <input type="number" id="toRow" min="1"></label>
+    </div>
+    <div class="row">
+      <label><input type="radio" name="src" value="custom"> My own list – one per line: <code>name [Tab] link</code> or just a link</label>
+    </div>
+    <textarea id="custom" rows="5" placeholder="Moody's Manual 1914	https://babel.hathitrust.org/cgi/pt?id=...&#10;https://babel.hathitrust.org/cgi/pt?id=..."></textarea>
+    <label class="opt2"><input type="checkbox" id="skipDone" checked> Skip books already downloaded (<span id="doneCount">0</span>)</label>
+  </section>
+
+  <section class="card">
+    <h2>2. Settings</h2>
+    <div class="row">
+      <label>Scroll speed
+        <select id="speed"><option value="slow" selected>Slow</option><option value="normal">Normal</option><option value="fast">Fast</option></select>
+      </label>
+      <label>Wait after the page opens <input type="number" id="wait" min="3" max="120" value="10"> s</label>
+      <label>Pause between books <input type="number" id="gap" min="0" max="600" value="10"> s</label>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="btnrow">
+      <button id="start" class="primary">▶ Start</button>
+      <button id="pause">⏸ Pause</button>
+      <button id="stop">■ Stop</button>
+      <button id="resetDone" class="small">Forget downloaded list</button>
+    </div>
+    <p id="summary" class="summary"></p>
+    <ol id="items"></ol>
+  </section>
+</div>
+<script src="moodys-list.js"></script>
+<script src="batch.js"></script>
+</body>
+</html>

@@ -21,6 +21,14 @@ Turn it on, browse, and it collects every image you see. Click **Download ZIP** 
 - **Only from this website**: open the site you want, then tick this box in the popup. It only collects from that site (and its subdomains) and ignores your other tabs. Untick it to collect from everywhere again.
 - Optional: tick "Skip tiny images" to drop icons and 1x1 tracking pixels.
 
+## Batch crawl (download a whole list of books)
+Click **📚 Batch crawl a list of books** in the popup.
+1. Pick the books: the built-in **Moody's list** (246 public-domain volumes on HathiTrust; filter by priority and row range), or paste your own list, one per line as `name<Tab>link` or just a link.
+2. Pick the scroll speed (Slow is safest for HathiTrust), how long to wait after each page opens, and the pause between books.
+3. Click **▶ Start**. A crawl window opens and, for each book, it: opens the book at page 1 → waits → auto-scrolls to the end → saves the ZIP named after the book (e.g. `Moody's Manual of Investments - 1919 - v. 10, pt. 2 - nyp.33433057650164.zip`) → goes to the next one.
+
+Keep the crawl window open and not minimized (Chrome slows down hidden tabs). **⏸ Pause** and **▶ Start** continue where it stopped; **■ Stop** ends the run. Finished books are remembered, so with "Skip books already downloaded" a new run only does the rest. If a book can't be opened or takes over 90 minutes, it's marked failed and the crawl moves on.
+
 ## What it catches
 `<img>` tags (including `srcset` and lazy `data-src`), `<picture>` sources, CSS background images, video posters, SVG images, embedded `data:` images, `blob:` images that a page builds itself (for example book-reader pages like HathiTrust: they're saved the moment they appear, before the page throws them away), and any image the browser downloads while it's on. The same image URL is only saved once.
 

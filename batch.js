@@ -1,0 +1,125 @@
+// Batch crawl page: choose books, then the background worker opens them one by one.
+const $ = (id) => document.getElementById(id);
+
+// Same file names as Moody's Volume Navigator.
+const partOf = (r) => {
+  let e = String(r[4] || "").replace(/yr\./gi, "").replace(/(\d{4})V(\d)/g, "$1 v$2")
+    .replace(/(1[89]\d\d)(\s*[-/]\s*\d{2,4})?/g, "").replace(/^[\s:;,.\-()]+|[\s:;,.\-()]+$/g, "");
+  if (!e) return "";
+  if (/^\d+$/.test(e)) e = "part " + e;
+  return " - " + e;
+};
+const nameOf = (r) => (r[1] + " - " + r[5] + partOf(r) + " - " + r[3]).replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+
+// Always start at the first page of the book.
+function firstPage(url) {
+  try {
+    const u = new URL(url);
+    if (/hathitrust\.org$/.test(u.hostname) && u.pathname.startsWith("/cgi/pt")) {
+      u.searchParams.set("seq", "1");
+      return u.href;
+    }
+  } catch {}
+  return url;
+}
+
+const src = () => document.querySelector("input[name=src]:checked").value;
+const priorities = () => [...document.querySelectorAll(".pr:checked")].map((c) => +c.value);
+
+function chosenItems() {
+  if (src() === "moodys") {
+    const pr = priorities();
+    const from = Math.max(1, +$("fromRow").value || 1);
+    const to = Math.min(MOODYS_ROWS.length, +$("toRow").value || MOODYS_ROWS.length);
+    return MOODYS_ROWS.map((r, i) => ({ r, row: i + 1 }))
+      .filter(({ r, row }) => pr.includes(r[0]) && row >= from && row <= to)
+      .map(({ r, row }) => ({ key: r[3], name: nameOf(r), url: firstPage(r[6]), row }));
+  }
+  return $("custom").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line, i) => {
+    const m = line.match(/(https?:\/\/\S+)/);
+    if (!m) return null;
+    const name = line.replace(m[1], "").replace(/\t+/g, " ").trim();
+    return { key: m[1], name, url: firstPage(m[1]), row: i + 1 };
+  }).filter(Boolean);
+}
+
+let doneKeys = [];
+async function refreshCounts() {
+  const s = await chrome.storage.local.get({ batchDone: [] });
+  doneKeys = s.batchDone;
+  $("doneCount").textContent = doneKeys.length;
+  $("mCount").textContent = MOODYS_ROWS.length;
+  $("toRow").placeholder = MOODYS_ROWS.length;
+}
+
+const LABEL = { queued: "waiting", loading: "opening…", waiting: "loading…", scrolling: "scrolling…", saving: "saving ZIP…", done: "✓ saved", failed: "✗ failed", skipped: "skipped" };
+
+function render(b) {
+  const list = $("items");
+  if (!b || !b.items || !b.items.length) {
+    const preview = chosenItems();
+    const skip = $("skipDone").checked;
+    const n = preview.filter((it) => !(skip && doneKeys.includes(it.key))).length;
+    $("summary").textContent = `${n} books will be downloaded.`;
+    list.innerHTML = "";
+    return;
+  }
+  const c = (st) => b.items.filter((i) => i.status === st).length;
+  const state = b.running ? "Running" : b.finished ? "Finished" : "Paused";
+  $("summary").textContent = `${state} – ${c("done")} saved, ${c("failed")} failed, ${b.items.length - c("done") - c("failed")} left of ${b.items.length}.`;
+  list.innerHTML = "";
+  b.items.forEach((it, i) => {
+    const li = document.createElement("li");
+    li.className = it.status + (i === b.idx && b.running ? " active" : "");
+    const st = document.createElement("span");
+    st.className = "st";
+    st.textContent = LABEL[it.status] || it.status;
+    li.append(st, " " + (it.name || it.url));
+    if (it.error) { const e = document.createElement("span"); e.className = "err"; e.textContent = " – " + it.error; li.append(e); }
+    if (it.file) li.title = it.file;
+    list.append(li);
+  });
+  const active = list.querySelector(".active");
+  if (active) active.scrollIntoView({ block: "nearest" });
+}
+
+async function load() {
+  await refreshCounts();
+  const s = await chrome.storage.local.get({ batch: null, batchSettings: null });
+  if (s.batchSettings) {
+    $("speed").value = s.batchSettings.speed; $("wait").value = s.batchSettings.wait; $("gap").value = s.batchSettings.gap;
+  }
+  render(s.batch);
+}
+
+$("start").addEventListener("click", async () => {
+  const s = await chrome.storage.local.get({ batch: null });
+  // A paused run continues where it stopped.
+  if (s.batch && s.batch.items && !s.batch.finished && !s.batch.running) {
+    await chrome.runtime.sendMessage({ type: "batchResume" });
+    return;
+  }
+  if (s.batch && s.batch.running) return;
+  const skip = $("skipDone").checked;
+  const items = chosenItems().filter((it) => !(skip && doneKeys.includes(it.key)))
+    .map((it) => ({ ...it, status: "queued" }));
+  if (!items.length) { $("summary").textContent = "Nothing to download – check the list or untick “Skip books already downloaded”."; return; }
+  const settings = { speed: $("speed").value, wait: Math.max(3, +$("wait").value || 10), gap: Math.max(0, +$("gap").value || 0) };
+  await chrome.storage.local.set({ batchSettings: settings });
+  await chrome.runtime.sendMessage({ type: "batchStart", items, ...settings });
+});
+$("pause").addEventListener("click", () => chrome.runtime.sendMessage({ type: "batchPause" }));
+$("stop").addEventListener("click", () => chrome.runtime.sendMessage({ type: "batchStop" }));
+$("resetDone").addEventListener("click", async () => {
+  await chrome.storage.local.set({ batchDone: [] });
+  refreshCounts().then(() => chrome.storage.local.get({ batch: null }).then((s) => render(s.batch)));
+});
+
+for (const el of document.querySelectorAll("input, textarea, select")) {
+  el.addEventListener("change", async () => render((await chrome.storage.local.get({ batch: null })).batch));
+}
+chrome.storage.onChanged.addListener(async (ch) => {
+  if (ch.batchDone) await refreshCounts();
+  if (ch.batch || ch.batchDone) render((await chrome.storage.local.get({ batch: null })).batch);
+});
+load();

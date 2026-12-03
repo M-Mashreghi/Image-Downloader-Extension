@@ -146,6 +146,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(state());
         break;
       case "autoFinish": {
+        if (sender.tab && await batchOwns(sender.tab.id)) { await batchSave(sender.tab.id, msg); sendResponse({ ok: true }); break; }
         // Auto-scroll reached the end: build + save the ZIP in a background tab,
         // which then closes the page that was scrolled.
         const { skipSmall } = await chrome.storage.local.get({ skipSmall: false });
@@ -155,6 +156,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       }
+      case "batchStart": await batchStart(msg); sendResponse({ ok: true }); break;
+      case "batchPause": await batchPause(); sendResponse({ ok: true }); break;
+      case "batchResume": await batchResume(); sendResponse({ ok: true }); break;
+      case "batchStop": await batchStop(); sendResponse({ ok: true }); break;
+      case "batchDone": await batchItemDone(msg); sendResponse({ ok: true }); break;
       case "getImages":
         sendResponse({ images });
         break;
@@ -175,3 +181,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 chrome.runtime.onStartup.addListener(() => ready);
 chrome.runtime.onInstalled.addListener(() => ready);
+
+// ======================= Batch crawl =======================
+// Opens each book in one crawl tab: wait -> auto-scroll from page 1 ->
+// save the ZIP with the book's name -> next book. State lives in storage so it
+// survives the service worker sleeping.
+importScripts("batch-engine.js");

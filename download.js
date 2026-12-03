@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const SKIP_SMALL = params.get("skipSmall") === "1";
 const AUTO = params.get("auto") === "1";                 // started by auto-scroll "download & close"
+const BATCH = params.get("batch") === "1";               // part of a batch crawl
 const CLOSE_TAB = parseInt(params.get("closeTab") || "", 10);
 const cleanName = (v) => (v || "").replace(/\.zip$/i, "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 100);
 // "Book name - Full View | HathiTrust Digital Library" -> "Book name"
@@ -85,7 +86,7 @@ function stamp() {
 async function run() {
   const { images } = await chrome.runtime.sendMessage({ type: "getImages" });
   const total = images.length;
-  if (!total) { $("status").textContent = "No images collected yet."; return; }
+  if (!total) { $("status").textContent = "No images collected yet."; return batchReport(false, "no images were collected"); }
 
   const results = new Array(total);
   let next = 0, finished = 0;
@@ -128,6 +129,7 @@ async function run() {
   }
   if (!n) {
     $("status").textContent = "None of the images could be downloaded.";
+    batchReport(false, "none of the images could be downloaded");
     $("detail").textContent = failed.slice(0, 20).join("\n");
     return;
   }
@@ -190,7 +192,7 @@ async function saveZip(url, filename) {
 async function autoSave(url, filename, n) {
   $("status").textContent = `Saving ${filename}…`;
   const id = await saveZip(url, filename);
-  if (!id) return;
+  if (!id) return batchReport(false, $("status").textContent);
   filename = savedName || filename;
   const state = await new Promise((resolve) => {
     const check = (d) => {
@@ -202,11 +204,13 @@ async function autoSave(url, filename, n) {
     chrome.downloads.search({ id }).then(([d]) => d && check({ id, state: { current: d.state } }));
   });
   if (state !== "complete") {
+    if (BATCH) return batchReport(false, "the download was interrupted");
     $("status").textContent = "The download was interrupted. Nothing was closed or cleared.";
     return;
   }
   $("status").textContent = `Done! ${n} images saved to ${filename}. Closing…`;
   await chrome.runtime.sendMessage({ type: "clear" });
+  if (BATCH) return batchReport(true, filename);
   if (CLOSE_TAB) await chrome.tabs.remove(CLOSE_TAB).catch(() => {});
   setTimeout(async () => {
     const me = await chrome.tabs.getCurrent();
@@ -214,4 +218,11 @@ async function autoSave(url, filename, n) {
   }, 1500);
 }
 
-run().catch((e) => { $("status").textContent = "Something went wrong: " + e.message; });
+// In a batch crawl, tell the background how this book went, then close this tab.
+async function batchReport(ok, info) {
+  if (!BATCH) return;
+  await chrome.runtime.sendMessage(ok ? { type: "batchDone", ok: true, file: info } : { type: "batchDone", ok: false, error: info });
+  setTimeout(async () => { const me = await chrome.tabs.getCurrent(); if (me) chrome.tabs.remove(me.id); }, 1500);
+}
+
+run().catch((e) => { $("status").textContent = "Something went wrong: " + e.message; batchReport(false, e.message); });
