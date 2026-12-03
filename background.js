@@ -161,6 +161,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "batchResume": await batchResume(); sendResponse({ ok: true }); break;
       case "batchStop": await batchStop(); sendResponse({ ok: true }); break;
       case "batchDone": await batchItemDone(msg); sendResponse({ ok: true }); break;
+      case "expectName":
+        wantedNames.set(msg.url, msg.filename);
+        sendResponse({ ok: true });
+        break;
       case "getImages":
         sendResponse({ images });
         break;
@@ -177,6 +181,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
   })();
   return true;
+});
+
+// Make sure our ZIPs keep the name we chose. Without this, Chrome (or another
+// download-manager extension) can save blob: downloads under a random name.
+const wantedNames = new Map();   // blob URL -> file name
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  const name = wantedNames.get(item.url) || wantedNames.get(item.finalUrl);
+  if (item.byExtensionId === chrome.runtime.id && name) {
+    wantedNames.delete(item.url);
+    suggest({ filename: name, conflictAction: "uniquify" });
+  } else {
+    suggest();
+  }
 });
 
 chrome.runtime.onStartup.addListener(() => ready);

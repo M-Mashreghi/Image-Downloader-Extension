@@ -1,5 +1,4 @@
 // Batch crawl engine (loaded by background.js).
-const MAX_MINUTES_PER_BOOK = 90;
 
 async function getBatch() { return (await chrome.storage.local.get({ batch: null })).batch; }
 async function putBatch(b) { await chrome.storage.local.set({ batch: b }); }
@@ -41,7 +40,6 @@ async function nextBook(b) {
   if (b.idx >= b.items.length) {
     b.running = false; b.finished = true;
     await putBatch(b);
-    chrome.alarms.clear("batchWatchdog");
     return;
   }
   await openCurrent(b);
@@ -53,7 +51,6 @@ async function batchStart(msg) {
   const b = { items: msg.items, idx: 0, running: true, finished: false, speed: msg.speed || "slow",
     wait: msg.wait || 10, gap: msg.gap || 0, tabId: null };
   await putBatch(b);
-  chrome.alarms.create("batchWatchdog", { periodInMinutes: 1 });
   await nextBook(b);
 }
 
@@ -70,14 +67,12 @@ async function batchResume() {
   const b = await getBatch();
   if (!b || b.running) return;
   b.running = true; b.finished = false;
-  chrome.alarms.create("batchWatchdog", { periodInMinutes: 1 });
   await nextBook(b);
 }
 
 async function batchStop() {
   const b = await getBatch();
   if (b && b.tabId != null) chrome.tabs.sendMessage(b.tabId, { type: "autoscroll", on: false }).catch(() => {});
-  chrome.alarms.clear("batchWatchdog");
   await putBatch(null);
 }
 
@@ -148,17 +143,6 @@ async function failCurrent(b, error) {
   await putBatch(b);
   if (b.running) await nextBook(b);
 }
-
-// Safety net: a book that takes far too long is skipped.
-chrome.alarms.onAlarm.addListener(async (a) => {
-  if (a.name !== "batchWatchdog") return;
-  const b = await getBatch();
-  if (!b || !b.running) return;
-  const it = b.items[b.idx];
-  if (it && it.startedAt && Date.now() - it.startedAt > MAX_MINUTES_PER_BOOK * 60000 && it.status !== "saving") {
-    await failCurrent(b, `took longer than ${MAX_MINUTES_PER_BOOK} minutes`);
-  }
-});
 
 // If you close the crawl window, the run pauses instead of failing every book.
 chrome.tabs.onRemoved.addListener(async (tabId) => {

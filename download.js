@@ -172,6 +172,7 @@ async function saveZip(url, filename) {
   for (const name of tries) {
     try {
       // chrome.downloads keeps the exact name (including Persian/Arabic letters).
+      if (!askName) await chrome.runtime.sendMessage({ type: "expectName", url, filename: name }).catch(() => {});
       const id = await chrome.downloads.download({ url, filename: name, conflictAction: "uniquify", saveAs: askName });
       savedName = name;
       return id;

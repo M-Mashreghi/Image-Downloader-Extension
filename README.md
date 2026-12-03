@@ -27,7 +27,7 @@ Click **📚 Batch crawl a list of books** in the popup.
 2. Pick the scroll speed (Slow is safest for HathiTrust), how long to wait after each page opens, and the pause between books.
 3. Click **▶ Start**. A crawl window opens and, for each book, it: opens the book at page 1 → waits → auto-scrolls to the end → saves the ZIP named after the book (e.g. `Moody's Manual of Investments - 1919 - v. 10, pt. 2 - nyp.33433057650164.zip`) → goes to the next one.
 
-Keep the crawl window open and not minimized (Chrome slows down hidden tabs). **⏸ Pause** and **▶ Start** continue where it stopped; **■ Stop** ends the run. Finished books are remembered, so with "Skip books already downloaded" a new run only does the rest. If a book can't be opened or takes over 90 minutes, it's marked failed and the crawl moves on.
+Keep the crawl window open and not minimized (Chrome slows down hidden tabs). **⏸ Pause** and **▶ Start** continue where it stopped; **■ Stop** ends the run. Finished books are remembered, so with "Skip books already downloaded" a new run only does the rest. There is no time limit per book, so very long books are fine. Only if a book's page never opens (about 2 minutes of retries) is it marked failed and the crawl moves on.
 
 ## What it catches
 `<img>` tags (including `srcset` and lazy `data-src`), `<picture>` sources, CSS background images, video posters, SVG images, embedded `data:` images, `blob:` images that a page builds itself (for example book-reader pages like HathiTrust: they're saved the moment they appear, before the page throws them away), and any image the browser downloads while it's on. The same image URL is only saved once.
