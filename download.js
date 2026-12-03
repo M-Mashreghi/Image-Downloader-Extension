@@ -136,10 +136,11 @@ async function run() {
 
   const blob = zip.finish();
   const url = URL.createObjectURL(blob);
-  const filename = NAME ? `${NAME}.zip` : TITLE ? `${TITLE}.zip` : `images_${stamp()}.zip`;
+  let filename = NAME ? `${NAME}.zip` : TITLE ? `${TITLE}.zip` : `images_${stamp()}.zip`;
   if (AUTO) return autoSave(url, filename, n);
   // chrome.downloads keeps the exact name (including Persian/Arabic letters).
   if (!(await saveZip(url, filename))) return;
+  filename = savedName || filename;
 
   const mb = (blob.size / 1048576).toFixed(1);
   $("status").textContent = `Done! ${n} images saved to ${filename} (${mb} MB).`;
@@ -157,22 +158,31 @@ async function run() {
 // Saves the ZIP, named after the typed name or the book title, without asking.
 // If neither is known, Chrome's Save As box opens so you can name it.
 // Returns the download id, or null if you cancelled.
+let savedName = "";
 async function saveZip(url, filename) {
   // Only ask when we don't know a good name (no typed name and no book title).
   const askName = !NAME && !TITLE;
-  try {
-    // chrome.downloads keeps the exact name (including Persian/Arabic letters).
-    return await chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: askName });
-  } catch (e) {
-    if (/cancel/i.test(e.message || "")) {
-      $("status").textContent = "Saving was cancelled. Nothing was closed or cleared.";
-      return null;
+  // If Chrome refuses a name, try simpler versions so saving (and the automatic
+  // close afterwards) never gets stuck on the file name.
+  const simple = filename.replace(/\.zip$/i, "").replace(/\.{2,}|…/g, " ").replace(/['`’]/g, "").replace(/[^\p{L}\p{N} _().,-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  const tries = [...new Set([filename, simple ? simple + ".zip" : "", `book_${stamp()}.zip`].filter(Boolean))];
+  let lastError = "";
+  for (const name of tries) {
+    try {
+      // chrome.downloads keeps the exact name (including Persian/Arabic letters).
+      const id = await chrome.downloads.download({ url, filename: name, conflictAction: "uniquify", saveAs: askName });
+      savedName = name;
+      return id;
+    } catch (e) {
+      lastError = e.message || String(e);
+      if (/cancel/i.test(lastError)) {
+        $("status").textContent = "Saving was cancelled. Nothing was closed or cleared.";
+        return null;
+      }
     }
-    const a = document.createElement("a");
-    a.href = url; a.download = filename;
-    document.body.appendChild(a); a.click(); a.remove();
-    return -1;
   }
+  $("status").textContent = "Chrome could not save the ZIP: " + lastError;
+  return null;
 }
 
 // Save, wait until the file is fully written, then clear the
@@ -181,7 +191,7 @@ async function autoSave(url, filename, n) {
   $("status").textContent = `Saving ${filename}…`;
   const id = await saveZip(url, filename);
   if (!id) return;
-  if (id === -1) { $("status").textContent = `Saved ${filename}. (Tab left open.)`; return; }
+  filename = savedName || filename;
   const state = await new Promise((resolve) => {
     const check = (d) => {
       if (d.id !== id || !d.state) return;
