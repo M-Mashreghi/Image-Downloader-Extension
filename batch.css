@@ -20,3 +20,14 @@ li.done .st { color: #16a34a; } li.failed .st { color: #dc2626; } li.active { ba
 li .st.skip { color: var(--muted); font-weight: 400; }
 li .err { color: #dc2626; }
 code { font-size: 12px; }
+.pick { max-height: 380px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; font-size: 12.5px; }
+.pick label { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.pick label:last-child { border-bottom: none; }
+.pick label:hover { background: color-mix(in srgb, var(--blue) 7%, transparent); }
+.pick .num { color: var(--muted); min-width: 30px; text-align: right; }
+.pick .nm { flex: 1; }
+.pick .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 0 6px; white-space: nowrap; }
+.pick .tag.ok { color: #16a34a; border-color: #16a34a; }
+#search { flex: 1; min-width: 200px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+button.small2 { flex: 0 0 auto; padding: 5px 10px; font-size: 12px; font-weight: 500; }
+.muted { color: var(--muted); font-size: 12px; }

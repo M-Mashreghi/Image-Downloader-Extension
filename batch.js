@@ -28,11 +28,8 @@ const priorities = () => [...document.querySelectorAll(".pr:checked")].map((c) =
 
 function chosenItems() {
   if (src() === "moodys") {
-    const pr = priorities();
-    const from = Math.max(1, +$("fromRow").value || 1);
-    const to = Math.min(MOODYS_ROWS.length, +$("toRow").value || MOODYS_ROWS.length);
     return MOODYS_ROWS.map((r, i) => ({ r, row: i + 1 }))
-      .filter(({ r, row }) => pr.includes(r[0]) && row >= from && row <= to)
+      .filter(({ r }) => picked.has(r[3]))
       .map(({ r, row }) => ({ key: r[3], name: nameOf(r), url: firstPage(r[6]), row }));
   }
   return $("custom").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line, i) => {
@@ -44,12 +41,50 @@ function chosenItems() {
 }
 
 let doneKeys = [];
+let picked = new Set();   // htids you ticked in the list
+
+// ---- The Moody's list with a checkbox per book ----
+function shownRows() {
+  const pr = priorities();
+  const q = $("search").value.trim().toLowerCase();
+  return MOODYS_ROWS.map((r, i) => ({ r, row: i + 1 }))
+    .filter(({ r }) => pr.includes(r[0]))
+    .filter(({ r, row }) => !q || (nameOf(r) + " " + r[4] + " " + row).toLowerCase().includes(q));
+}
+function savePicked() { chrome.storage.local.set({ batchPick: [...picked] }); }
+function renderPick() {
+  const box = $("pick");
+  box.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const { r, row } of shownRows()) {
+    const l = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.checked = picked.has(r[3]);
+    cb.addEventListener("change", () => {
+      cb.checked ? picked.add(r[3]) : picked.delete(r[3]);
+      savePicked(); updateSelCount();
+    });
+    const num = document.createElement("span"); num.className = "num"; num.textContent = row;
+    const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = nameOf(r);
+    const pri = document.createElement("span"); pri.className = "tag"; pri.textContent = "P" + r[0];
+    l.append(cb, num, nm, pri);
+    if (doneKeys.includes(r[3])) { const d = document.createElement("span"); d.className = "tag ok"; d.textContent = "✓ downloaded"; l.append(d); }
+    frag.append(l);
+  }
+  box.append(frag);
+  if (!box.children.length) box.textContent = "No books match.";
+  updateSelCount();
+}
+async function updateSelCount() {
+  $("selCount").textContent = picked.size;
+  render((await chrome.storage.local.get({ batch: null })).batch);
+}
+
 async function refreshCounts() {
   const s = await chrome.storage.local.get({ batchDone: [] });
   doneKeys = s.batchDone;
   $("doneCount").textContent = doneKeys.length;
   $("mCount").textContent = MOODYS_ROWS.length;
-  $("toRow").placeholder = MOODYS_ROWS.length;
 }
 
 const LABEL = { queued: "waiting", loading: "opening…", waiting: "loading…", scrolling: "scrolling…", saving: "saving ZIP…", done: "✓ saved", failed: "✗ failed", skipped: "skipped" };
@@ -85,6 +120,8 @@ function render(b) {
 
 async function load() {
   await refreshCounts();
+  picked = new Set((await chrome.storage.local.get({ batchPick: [] })).batchPick);
+  renderPick();
   const s = await chrome.storage.local.get({ batch: null, batchSettings: null });
   if (s.batchSettings) {
     $("speed").value = s.batchSettings.speed; $("wait").value = s.batchSettings.wait; $("gap").value = s.batchSettings.gap;
@@ -103,11 +140,16 @@ $("start").addEventListener("click", async () => {
   const skip = $("skipDone").checked;
   const items = chosenItems().filter((it) => !(skip && doneKeys.includes(it.key)))
     .map((it) => ({ ...it, status: "queued" }));
-  if (!items.length) { $("summary").textContent = "Nothing to download – check the list or untick “Skip books already downloaded”."; return; }
+  if (!items.length) { $("summary").textContent = src() === "moodys" && !picked.size ? "Tick the books you want in the list first." : "Nothing to download – check the list or untick “Skip books already downloaded”."; return; }
   const settings = { speed: $("speed").value, wait: Math.max(3, +$("wait").value || 10), gap: Math.max(0, +$("gap").value || 0) };
   await chrome.storage.local.set({ batchSettings: settings });
   await chrome.runtime.sendMessage({ type: "batchStart", items, ...settings });
 });
+$("search").addEventListener("input", renderPick);
+$("selShown").addEventListener("click", () => { for (const { r } of shownRows()) picked.add(r[3]); savePicked(); renderPick(); });
+$("selNone").addEventListener("click", () => { picked.clear(); savePicked(); renderPick(); });
+for (const c of document.querySelectorAll(".pr")) c.addEventListener("change", renderPick);
+
 $("pause").addEventListener("click", () => chrome.runtime.sendMessage({ type: "batchPause" }));
 $("stop").addEventListener("click", () => chrome.runtime.sendMessage({ type: "batchStop" }));
 $("resetDone").addEventListener("click", async () => {
@@ -119,7 +161,7 @@ for (const el of document.querySelectorAll("input, textarea, select")) {
   el.addEventListener("change", async () => render((await chrome.storage.local.get({ batch: null })).batch));
 }
 chrome.storage.onChanged.addListener(async (ch) => {
-  if (ch.batchDone) await refreshCounts();
+  if (ch.batchDone) { await refreshCounts(); renderPick(); }
   if (ch.batch || ch.batchDone) render((await chrome.storage.local.get({ batch: null })).batch);
 });
 load();

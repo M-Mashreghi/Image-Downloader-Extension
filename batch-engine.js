@@ -1,7 +1,10 @@
 // Batch crawl engine (loaded by background.js).
 
 async function getBatch() { return (await chrome.storage.local.get({ batch: null })).batch; }
-async function putBatch(b) { await chrome.storage.local.set({ batch: b }); }
+async function putBatch(b) {
+  onlyTabId = b && b.running ? b.tabId : null;   // other tabs are ignored while crawling
+  await chrome.storage.local.set({ batch: b });
+}
 async function batchOwns(tabId) { const b = await getBatch(); return !!(b && b.running && b.tabId === tabId); }
 
 async function setItem(b, patch) {

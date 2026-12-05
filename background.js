@@ -15,10 +15,13 @@ let images = [];          // [{ url, page, name?, stored? }]
 let seen = new Set();
 let ready = load();
 let saveTimer = null;
+let onlyTabId = null;     // during a batch crawl: collect only from the crawl tab
 
 async function load() {
   const s = await chrome.storage.local.get({ enabled: false, images: [], siteOnly: "" });
   enabled = s.enabled;
+  const bs = await chrome.storage.local.get({ batch: null });
+  onlyTabId = bs.batch && bs.batch.running ? bs.batch.tabId : null;
   siteOnly = s.siteOnly;
   images = s.images;
   seen = new Set(images.map((i) => i.url));
@@ -56,8 +59,10 @@ function isImageUrl(url) {
   return typeof url === "string" && /^(https?:|data:image\/)/i.test(url) && url.length < 2_000_000;
 }
 
-function addImages(items, page) {
-  if (!enabled || !pageAllowed(page)) return 0;
+function tabAllowed(tabId) { return onlyTabId == null || tabId === onlyTabId; }
+
+function addImages(items, page, tabId) {
+  if (!enabled || !pageAllowed(page) || !tabAllowed(tabId)) return 0;
   let added = 0;
   for (const it of items) {
     const url = (typeof it === "string" ? it : it.url || "").trim();
@@ -78,8 +83,8 @@ function addImages(items, page) {
 
 // A blob: image the page made itself. The content script sends its bytes;
 // we keep them in IndexedDB and de-duplicate by content.
-async function addBlob(msg, page) {
-  if (!enabled || !pageAllowed(page)) return 0;
+async function addBlob(msg, page, tabId) {
+  if (!enabled || !pageAllowed(page) || !tabAllowed(tabId)) return 0;
   const res = await fetch(msg.dataUrl);
   const buf = await res.arrayBuffer();
   const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf))]
@@ -101,7 +106,7 @@ chrome.webRequest.onCompleted.addListener(
     await ready;
     if (!enabled || d.statusCode < 200 || d.statusCode >= 300) return;
     if (d.initiator && d.initiator.startsWith("chrome-extension://")) return;
-    addImages([d.url], d.documentUrl || d.initiator || "");
+    addImages([d.url], d.documentUrl || d.initiator || "", d.tabId);
   },
   { urls: ["<all_urls>"], types: ["image"] }
 );
@@ -123,10 +128,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const page = sender.tab ? sender.tab.url : msg.page;
     switch (msg.type) {
       case "found":
-        sendResponse({ added: addImages(msg.urls, page) });
+        sendResponse({ added: addImages(msg.urls, page, sender.tab ? sender.tab.id : -1) });
         break;
       case "foundBlob":
-        sendResponse({ added: await addBlob(msg, page).catch(() => 0) });
+        sendResponse({ added: await addBlob(msg, page, sender.tab ? sender.tab.id : -1).catch(() => 0) });
         break;
       case "getState":
         sendResponse(state());

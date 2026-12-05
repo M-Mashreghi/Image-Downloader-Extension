@@ -23,9 +23,12 @@
       </span>
     </div>
     <div class="row">
-      <label>From row <input type="number" id="fromRow" min="1" value="1"></label>
-      <label>to row <input type="number" id="toRow" min="1"></label>
+      <input type="search" id="search" placeholder="Search name, year or id…">
+      <button id="selShown" class="small2">Select all shown</button>
+      <button id="selNone" class="small2">Clear selection</button>
+      <span class="muted"><b id="selCount">0</b> selected</span>
     </div>
+    <div id="pick" class="pick"></div>
     <div class="row">
       <label><input type="radio" name="src" value="custom"> My own list – one per line: <code>name [Tab] link</code> or just a link</label>
     </div>
