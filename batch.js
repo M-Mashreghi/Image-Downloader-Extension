@@ -68,7 +68,18 @@ function renderPick() {
     const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = nameOf(r);
     const pri = document.createElement("span"); pri.className = "tag"; pri.textContent = "P" + r[0];
     l.append(cb, num, nm, pri);
-    if (doneKeys.includes(r[3])) { const d = document.createElement("span"); d.className = "tag ok"; d.textContent = "✓ downloaded"; l.append(d); }
+    if (doneKeys.includes(r[3])) {
+      const d = document.createElement("span"); d.className = "tag ok"; d.textContent = "✓ downloaded";
+      // Click ✕ to take the mark off, so this book can be downloaded again.
+      const x = document.createElement("button"); x.className = "unmark"; x.textContent = "✕"; x.title = "Remove the downloaded mark";
+      x.addEventListener("click", async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const st = await chrome.storage.local.get({ batchDone: [] });
+        await chrome.storage.local.set({ batchDone: st.batchDone.filter((k) => k !== r[3]) });
+      });
+      d.append(x);
+      l.append(d);
+    }
     frag.append(l);
   }
   box.append(frag);

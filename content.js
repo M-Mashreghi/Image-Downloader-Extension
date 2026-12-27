@@ -244,7 +244,10 @@
   }
 
   // ---- Auto-scroll (top frame only): slowly scrolls the page so lazy images load ----
-  const SPEEDS = { slow: 120, normal: 300, fast: 700 };   // pixels per second
+  // pixels per second
+  const SPEEDS = { veryslow: 60, slow: 120, slownormal: 200, normal: 300, normalfast: 480, fast: 700, dynamic: 200 };
+  const SPEED_LABEL = { veryslow: "very slow", slow: "slow", slownormal: "slow–normal", normal: "normal",
+    normalfast: "normal–fast", fast: "fast", dynamic: "dynamic" };
   let auto = null;   // { timer, target, speed, lastPos, stuckSince, badge }
 
   function scrollTargets() {
@@ -283,7 +286,8 @@
     const targets = scrollTargets();
     if (!targets.length) return { ok: false, error: "Nothing to scroll on this page." };
     const speed = SPEEDS[speedName] || SPEEDS.normal;
-    auto = { targets, i: 0, speedName, step: speed / 10, lastPos: -1, stuckSince: Date.now(), carry: 0, finish: false, zipName: zipName || "" };
+    auto = { targets, i: 0, speedName, step: speed / 10, lastPos: -1, stuckSince: Date.now(), carry: 0, finish: false, zipName: zipName || "",
+      dynamic: speedName === "dynamic", phaseEnd: 0, paused: false, siteWait: false };
     if (forceFinish) auto.finish = true;   // batch crawl always downloads at the end
     else chrome.storage.local.get({ autoFinish: false }).then((st) => { if (auto) auto.finish = st.autoFinish; });
     auto.badge = makeBadge(speedName);
@@ -296,15 +300,48 @@
     setTimeout(() => {
       if (auto !== me) return;
       for (const t of targets) t.scrollTop = 0;
-      me.badge.textContent = "⬇ Auto-scrolling (" + speedName + ") – click or press Esc to stop";
+      me.badge.textContent = "⬇ Auto-scrolling (" + (SPEED_LABEL[speedName] || speedName) + ") – click or press Esc to stop";
       me.stuckSince = Date.now();
       me.timer = setInterval(tick, 100);
     }, 3000);
     return { ok: true };
   }
 
+  // "Dynamic": keep changing the pace – a few seconds at one speed (between slow
+  // and normal), now and then a short stop – instead of one fixed speed.
+  function nextPhase(now) {
+    if (Math.random() < 0.2) {
+      auto.paused = true;
+      auto.phaseEnd = now + 1000 + Math.random() * 2500;
+    } else {
+      auto.paused = false;
+      auto.step = (100 + Math.random() * 230) / 10;
+      auto.phaseEnd = now + 3000 + Math.random() * 6000;
+    }
+  }
+
+  // The site is showing a "checking your browser" / rate-limit page: don't push on, just wait.
+  const SITE_CHECK = /just a moment|attention required|checking your browser|verify you are human|too many requests|rate limit/i;
+  function siteIsChecking() {
+    return SITE_CHECK.test(document.title) ||
+      (document.body && document.body.innerText.length < 3000 && SITE_CHECK.test(document.body.innerText));
+  }
+
   function tick() {
     if (!auto) return;
+    const now = Date.now();
+    if (now - (auto.lastCheck || 0) > 2000) {
+      auto.lastCheck = now;
+      const waiting = siteIsChecking();
+      if (waiting !== auto.siteWait && auto.badge) {
+        auto.badge.textContent = waiting ? "⏸ Waiting – the site is checking or limiting requests…"
+          : "⬇ Auto-scrolling (" + (SPEED_LABEL[auto.speedName] || auto.speedName) + ") – click or press Esc to stop";
+      }
+      auto.siteWait = waiting;
+    }
+    if (auto.siteWait) { auto.stuckSince = now; return; }
+    if (auto.dynamic && now >= auto.phaseEnd) nextPhase(now);
+    if (auto.paused) { auto.stuckSince = now; return; }
     const t = auto.targets[auto.i];
     auto.carry += auto.step;
     const px = Math.floor(auto.carry);
