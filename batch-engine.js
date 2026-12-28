@@ -31,8 +31,9 @@ async function openCurrent(b) {
   if (tab) {
     await chrome.tabs.update(tab.id, { url: it.url, active: true });
   } else {
-    const win = await chrome.windows.create({ url: it.url, focused: true, state: "normal" });
-    b.tabId = win.tabs[0].id;
+    // A new tab in the current window (not a new window).
+    const t = await chrome.tabs.create({ url: it.url, active: true });
+    b.tabId = t.id;
   }
   await putBatch(b);
 }
@@ -147,7 +148,7 @@ async function failCurrent(b, error) {
   if (b.running) await nextBook(b);
 }
 
-// If you close the crawl window, the run pauses instead of failing every book.
+// If you close the crawl tab, the run pauses instead of failing every book.
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const b = await getBatch();
   if (!b || b.tabId !== tabId) return;
