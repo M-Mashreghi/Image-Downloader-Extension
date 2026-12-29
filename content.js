@@ -56,15 +56,15 @@
   function askPage(url) {
     return new Promise((resolve) => {
       const id = ++reqId;
-      const t = setTimeout(() => { waiting.delete(id); resolve(null); }, 3000);
+      const t = setTimeout(() => { waiting.delete(id); resolve(null); }, 8000);
       waiting.set(id, (d) => { clearTimeout(t); resolve(d.ok ? d : null); });
       window.postMessage({ __imageCollector: "get", id, url }, "*");
     });
   }
 
   // Save the image behind a blob: URL (the page's own copy), named after its label.
-  async function captureUrl(u, name, img) {
-    if (!enabled || !u || blobDone.has(u)) return;
+  async function captureUrl(u, name, img, force) {
+    if (!enabled || !u || (blobDone.has(u) && !force)) return false;
     blobDone.add(u);
     let blob = null, source = "";
     const fromPage = await askPage(u);                        // 1) the original file, kept by page-hook.js
@@ -72,11 +72,17 @@
     if (!blob || !blob.size) {                                 // 2) read the blob: URL directly
       try { const r = await fetch(u); if (r.ok) blob = await r.blob(); } catch {}
     }
-    if ((!blob || !blob.size) && img) blob = await canvasBlob(img);   // 3) copy the picture on screen
-    if (!blob || !blob.size) { blobDone.delete(u); return; }
+    if ((!blob || !blob.size) && img) {                          // 3) copy the picture on screen
+      if (!(img.complete && img.naturalWidth)) await new Promise((r) => { img.addEventListener("load", r, { once: true }); setTimeout(r, 5000); });
+      blob = await canvasBlob(img);
+    }
+    if (!blob || !blob.size) { blobDone.delete(u); return false; }
     const dataUrl = await blobToDataUrl(blob);
     const r = await chrome.runtime.sendMessage({ type: "foundBlob", dataUrl, name, source, page: location.href }).catch(() => null);
-    if (name && r) captured.add(name);
+    // Only count it as saved when the collector confirms; otherwise allow another try.
+    if (r && r.ok) { if (name) captured.add(name); return true; }
+    blobDone.delete(u);
+    return false;
   }
 
   // The page hook reports blob: images the instant they are put on screen.
@@ -84,7 +90,10 @@
     const d = e.data;
     if (e.source !== window || !d || d.__imageCollector !== "shown") return;
     const label = String(d.label || "").trim().split(/\s+/)[0];
-    captureUrl(d.url, label ? label.replace(/[^\w.-]+/g, "_").slice(0, 100) : "", null);
+    // Pass the <img> too, so a copy of the picture on screen can be used if the file can't be read.
+    let img = null;
+    try { img = [...document.querySelectorAll("img")].find((i) => i.src === d.url) || null; } catch {}
+    captureUrl(d.url, label ? label.replace(/[^\w.-]+/g, "_").slice(0, 100) : "", img);
   });
 
   // blob: images found while scanning the page.
@@ -432,7 +441,16 @@
       if (auto.holdPage != null) setBadgeText();
       auto.holdPage = null; return false;
     }
-    if (auto.holdPage !== waitFor) { auto.holdPage = waitFor; auto.holdSince = now; }
+    if (auto.holdPage !== waitFor) { auto.holdPage = waitFor; auto.holdSince = now; auto.forcedAt = 0; }
+    // The page is on screen and looks loaded, but wasn't saved (its capture was
+    // missed or failed): save it straight from the page now instead of waiting.
+    const shownImg = loadedImg(waitFor);
+    if (shownImg && now - auto.holdSince > 1500 && now - (auto.forcedAt || 0) > 3000) {
+      auto.forcedAt = now;
+      const u = shownImg.currentSrc || shownImg.src;
+      if (u.startsWith("blob:")) captureUrl(u, "caption" + waitFor, shownImg, true);
+      else { reported.delete(u); add(u, "caption" + waitFor); }
+    }
     const limiting = auto.inRow >= 5;
     if (!limiting && now - auto.holdSince > PAGE_WAIT) {
       auto.skipped.add(waitFor); auto.inRow++;
@@ -442,10 +460,17 @@
     if (auto.badge) {
       auto.badge.textContent = limiting
         ? `⏸ Pages stopped loading (page ${waitFor}) – the site may be limiting. Waiting; scrolling goes on when pages load again.`
-        : `⏳ Waiting for page ${waitFor} to load…`;
+        : shownImg ? `⏳ Saving page ${waitFor}…` : `⏳ Waiting for page ${waitFor} to load…`;
       auto.badge.style.background = limiting ? "#dc2626" : "#2563eb";
     }
     return true;
+  }
+  function loadedImg(n) {
+    for (const img of document.querySelectorAll(`img[aria-labelledby="caption${n}"]`)) {
+      const u = img.currentSrc || img.src || "";
+      if (img.complete && img.naturalWidth > 50 && img.naturalHeight > 50 && !u.startsWith("data:")) return img;
+    }
+    return null;
   }
   function setBadgeText() {
     if (!auto || !auto.badge) return;

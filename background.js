@@ -129,7 +129,7 @@ function addImages(items, page, tabId) {
 // A blob: image the page made itself. The content script sends its bytes;
 // we keep them in IndexedDB and de-duplicate by content.
 async function addBlob(msg, page, tabId) {
-  if (!enabled || tabId == null || tabId < 0 || !pageAllowed(page) || !tabAllowed(tabId)) return 0;
+  if (!enabled || tabId == null || tabId < 0 || !pageAllowed(page) || !tabAllowed(tabId)) return -1;
   const res = await fetch(msg.dataUrl);
   const buf = await res.arrayBuffer();
   const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf))]
@@ -176,7 +176,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ added: addImages(msg.urls, page, sender.tab ? sender.tab.id : -1) });
         break;
       case "foundBlob":
-        sendResponse({ added: await addBlob(msg, page, sender.tab ? sender.tab.id : -1).catch(() => 0) });
+        // ok: the picture is stored (now or before). Not ok: the page may try again.
+        { const n = await addBlob(msg, page, sender.tab ? sender.tab.id : -1).catch(() => -1); sendResponse({ added: Math.max(0, n), ok: n >= 0 }); }
         break;
       case "getState":
         sendResponse(state(msg.tabId));
