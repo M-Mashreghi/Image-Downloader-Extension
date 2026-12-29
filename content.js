@@ -387,6 +387,7 @@
       if (b) { b.textContent = "⬇ Reached the end – downloading ZIP…"; b.style.background = "#16a34a"; }
       chrome.runtime.sendMessage({ type: "autoFinish", title: document.title, name: zipName, expected: totalPages() })
         .then((r) => {
+          if (b && r && r.filling) { b.textContent = `↩ Going back for ${r.count} skipped page${r.count > 1 ? "s" : ""} before saving…`; b.style.background = "#2563eb"; return; }
           if (!b || !r || !r.incomplete) return;
           // Pages are missing (e.g. the site stopped sending them): nothing is saved.
           b.textContent = `⚠ Only ${r.got} of ${r.expected} pages loaded – NOT saved. ` +

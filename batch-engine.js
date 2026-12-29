@@ -60,6 +60,7 @@ async function batchStart(msg) {
 }
 
 async function batchPause() {
+  await fillStop();
   const b = await getBatch();
   if (!b) return;
   b.running = false;
@@ -77,6 +78,7 @@ async function batchResume() {
 }
 
 async function batchStop() {
+  await fillStop();
   const b = await getBatch();
   if (b && b.tabId != null) chrome.tabs.sendMessage(b.tabId, { type: "autoscroll", on: false }).catch(() => {});
   await putBatch(null);
@@ -116,6 +118,15 @@ async function batchSave(tabId, msg) {
   const b = await getBatch();
   const it = b.items[b.idx];
   const chk = pageCheck(msg.expected);
+  // A few pages were skipped while scrolling: go back for them before saving.
+  // (Not when most of the book is missing – then the site is probably refusing.)
+  if (chk.incomplete && !msg.filled && chk.all.length <= Math.max(60, chk.expected * 0.25)) {
+    it.status = "filling"; it.error = `going back for ${chk.all.length} skipped page${chk.all.length > 1 ? "s" : ""}`;
+    await putBatch(b);
+    await fillStart({ mode: "batch", tabId, url: it.url, missing: chk.all, expected: chk.expected, title: msg.title, key: it.key,
+      wait: Math.min(15, Math.max(5, b.wait || 6)) });
+    return { filling: true, count: chk.all.length };
+  }
   if (chk.incomplete) {
     // Not every page loaded (often the server started refusing): don't save,
     // stop the batch and wait. Start redoes this same book from page 1.
@@ -123,10 +134,11 @@ async function batchSave(tabId, msg) {
     it.error = `only ${chk.got} of ${chk.expected} pages loaded` + (chk.missing.length ? ` (missing ${chk.missing.join(", ")}${chk.got + chk.missing.length < chk.expected ? ", …" : ""})` : "");
     b.running = false;
     await putBatch(b);
-    return { ...chk, batch: true };
+    return { ...chk, all: undefined, batch: true };
   }
   if (chk.expected) await saveCount(it.key, chk.expected);   // remember the book's page count
   it.pages = chk.expected ? `${chk.got}/${chk.expected} pages` : `${chk.got} pages (total not known)`;
+  delete it.error;
   await setItem(b, { status: "saving" });
   const { skipSmall } = await chrome.storage.local.get({ skipSmall: false });
   const q = new URLSearchParams({ skipSmall: skipSmall ? "1" : "0", auto: "1", batch: "1",

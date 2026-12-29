@@ -66,8 +66,9 @@ function pageCheck(expected) {
   for (const i of images) { const m = (i.name || "").match(/^caption(\d+)$/); if (m) have.add(+m[1]); }
   const got = expected ? [...have].filter((n) => n >= 1 && n <= expected).length : have.size;
   const missing = [];
-  for (let n = 1; n <= expected && missing.length < 10; n++) if (!have.has(n)) missing.push(n);
-  return { expected, got, missing, incomplete: expected > 0 && got < expected };
+  const all = [];
+  for (let n = 1; n <= expected; n++) if (!have.has(n)) all.push(n);
+  return { expected, got, missing: all.slice(0, 10), all, incomplete: expected > 0 && got < expected };
 }
 
 function tabAllowed(tabId) { return tabId !== scanTabId && (onlyTabId == null || tabId === onlyTabId); }
@@ -179,6 +180,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "batchResume": await batchResume(); sendResponse({ ok: true }); break;
       case "batchStop": await batchStop(); sendResponse({ ok: true }); break;
       case "batchDone": await batchItemDone(msg); sendResponse({ ok: true }); break;
+      case "repairStart": {
+        const b = await getBatch(), sc = await getScan(), f = await getFill();
+        if ((b && b.running) || (sc && sc.running) || (f && f.running)) { sendResponse({ error: "Pause the crawl / deep search / other repair first." }); break; }
+        const { batchSettings } = await chrome.storage.local.get({ batchSettings: null });
+        const wait = Math.min(15, Math.max(5, batchSettings ? +batchSettings.wait || 6 : 6));
+        await fillStart({ mode: "repair", url: msg.url, missing: msg.missing, key: msg.key, name: msg.name, path: msg.path, expected: msg.expected, wait, tabId: f && f.tabId });
+        sendResponse({ ok: true });
+        break;
+      }
+      case "repairStop": await fillStop(); sendResponse({ ok: true }); break;
+      case "repairImages": sendResponse({ images: fillImages(msg.pages || []) }); break;
+      case "repairClear": await putFill(null); sendResponse({ ok: true }); break;
       case "scanStart": sendResponse(await scanStart(msg)); break;
       case "scanResume": await scanResume(); sendResponse({ ok: true }); break;
       case "scanStop": await scanStop(msg.keep); sendResponse({ ok: true }); break;
@@ -226,3 +239,4 @@ chrome.runtime.onInstalled.addListener(() => ready);
 // survives the service worker sleeping.
 importScripts("batch-engine.js");
 importScripts("scan-engine.js");
+importScripts("fill-engine.js");

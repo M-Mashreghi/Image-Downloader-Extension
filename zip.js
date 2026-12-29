@@ -26,9 +26,13 @@ class ZipWriter {
   constructor() { this.parts = []; this.central = []; this.offset = 0; this.count = 0; }
 
   add(name, data) {
-    const nameBytes = new TextEncoder().encode(name);
-    const crc = crc32(data);
-    const size = data.length;
+    this.addRaw({ nameBytes: new TextEncoder().encode(name), data, crc: crc32(data), csize: data.length, usize: data.length, method: 0 });
+  }
+
+  // Add an entry whose (possibly compressed) bytes are already known, e.g. a
+  // slice of another ZIP file (a Blob, so it isn't loaded into memory).
+  addRaw({ nameBytes, data, crc, csize, usize, method }) {
+    const size = csize;
     const { time, date } = dosDateTime(new Date());
     const needZip64 = this.offset >= 0xffffffff;
 
@@ -36,17 +40,17 @@ class ZipWriter {
     local.setUint32(0, 0x04034b50, true);
     local.setUint16(4, 20, true);
     local.setUint16(6, 0x0800, true); // UTF-8 names
-    local.setUint16(8, 0, true);      // STORE
+    local.setUint16(8, method, true); // 0 = STORE, 8 = deflate
     local.setUint16(10, time, true);
     local.setUint16(12, date, true);
     local.setUint32(14, crc, true);
-    local.setUint32(18, size, true);
-    local.setUint32(22, size, true);
+    local.setUint32(18, csize, true);
+    local.setUint32(22, usize, true);
     local.setUint16(26, nameBytes.length, true);
     local.setUint16(28, 0, true);
     this.parts.push(local.buffer, nameBytes, data);
 
-    this.central.push({ nameBytes, crc, size, time, date, offset: this.offset, needZip64 });
+    this.central.push({ nameBytes, crc, size: csize, usize, method, time, date, offset: this.offset, needZip64 });
     this.offset += 30 + nameBytes.length + size;
     this.count++;
   }
@@ -61,12 +65,12 @@ class ZipWriter {
       h.setUint16(4, e.needZip64 ? 45 : 20, true);
       h.setUint16(6, e.needZip64 ? 45 : 20, true);
       h.setUint16(8, 0x0800, true);
-      h.setUint16(10, 0, true);
+      h.setUint16(10, e.method || 0, true);
       h.setUint16(12, e.time, true);
       h.setUint16(14, e.date, true);
       h.setUint32(16, e.crc, true);
       h.setUint32(20, e.size, true);
-      h.setUint32(24, e.size, true);
+      h.setUint32(24, e.usize != null ? e.usize : e.size, true);
       h.setUint16(28, e.nameBytes.length, true);
       h.setUint16(30, extra, true);
       h.setUint32(42, e.needZip64 ? 0xffffffff : e.offset, true);

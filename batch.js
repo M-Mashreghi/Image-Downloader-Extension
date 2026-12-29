@@ -60,13 +60,21 @@ function zipState(key, e) {
   if (!e.max) return { text: "no captionN pages inside", cls: "unknown" };
   const miss = e.miss || 0;
   if (exp) {
-    if (e.max >= exp && !miss) return { text: `✓ complete ${e.max}/${exp}`, cls: "good", good: true };
-    const lost = Math.max(0, exp - e.n);
-    const list = (e.missList || []).slice();
-    for (let i = e.max + 1; i <= exp && list.length < 10; i++) list.push(i);
-    return { text: `⚠ ${e.n}/${exp} pages` + (lost ? ` – ${lost} missing` : ""), cls: "bad", bad: true, list };
+    // Count only real page numbers 1…pages; report numbers above that separately.
+    const have = e.r ? fromRanges(e.r) : null;
+    let got, all = [];
+    if (have) { got = 0; for (let i = 1; i <= exp; i++) have.has(i) ? got++ : all.push(i); }
+    else { got = Math.min(e.n, exp); all = (e.missList || []).slice(); for (let i = e.max + 1; i <= exp; i++) all.push(i); }
+    const extra = have ? [...have].filter((n) => n > exp).sort((a, b) => a - b) : (e.max > exp ? [e.max] : []);
+    const ex = extra.length ? ` · ${extra.length} extra above ${exp} (${extra.slice(0, 5).join(", ")}${extra.length > 5 ? ", …" : ""})` : "";
+    if (!all.length && (have || !miss)) return { text: `✓ complete ${exp}/${exp}` + ex, cls: "good", good: true };
+    return { text: `⚠ ${got}/${exp} pages – ${all.length} missing` + ex, cls: "bad", bad: true, list: all.slice(0, 10), all };
   }
-  if (miss) return { text: `⚠ last page ${e.max}, ${miss} missing in between`, cls: "bad", bad: true, list: e.missList };
+  if (miss) {
+    const have = e.r ? fromRanges(e.r) : null, all = [];
+    if (have) for (let i = 1; i <= e.max; i++) if (!have.has(i)) all.push(i);
+    return { text: `⚠ last page ${e.max}, ${miss} missing in between`, cls: "bad", bad: true, list: e.missList, all: have ? all : null };
+  }
   return { text: `last page ${e.max} – page count needed (Deep search)`, cls: "unknown" };
 }
 let picked = new Set();   // htids you ticked in the list
@@ -169,7 +177,7 @@ async function refreshCounts() {
   $("mCount").textContent = MOODYS_ROWS.length;
 }
 
-const LABEL = { incomplete: "⚠ incomplete", queued: "waiting", loading: "opening…", waiting: "loading…", scrolling: "scrolling…", saving: "saving ZIP…", done: "✓ saved", failed: "✗ failed", skipped: "skipped" };
+const LABEL = { filling: "↩ filling in…", incomplete: "⚠ incomplete", queued: "waiting", loading: "opening…", waiting: "loading…", scrolling: "scrolling…", saving: "saving ZIP…", done: "✓ saved", failed: "✗ failed", skipped: "skipped" };
 
 function render(b) {
   const list = $("items");
@@ -336,7 +344,7 @@ function matchFiles(fileNames) {
 
 const zipHandles = new Map();   // path -> file handle
 // Read only the list of names inside a ZIP (its central directory at the end), not the images.
-async function zipNames(file) {
+async function zipEntries(file) {
   const tailLen = Math.min(file.size, 70000);
   const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
   let eocd = -1;
@@ -351,24 +359,49 @@ async function zipNames(file) {
     size = Number(z.getBigUint64(40, true)); off = Number(z.getBigUint64(48, true));
   }
   const cd = new DataView(await file.slice(off, off + size).arrayBuffer());
-  const dec = new TextDecoder(), names = [];
+  const dec = new TextDecoder(), entries = [];
   for (let i = 0; i + 46 <= cd.byteLength && cd.getUint32(i, true) === 0x02014b50;) {
     const nl = cd.getUint16(i + 28, true), xl = cd.getUint16(i + 30, true), cl = cd.getUint16(i + 32, true);
-    names.push(dec.decode(new Uint8Array(cd.buffer, i + 46, nl)));
+    const e = { nameBytes: new Uint8Array(cd.buffer.slice(i + 46, i + 46 + nl)), method: cd.getUint16(i + 10, true), crc: cd.getUint32(i + 16, true),
+      csize: cd.getUint32(i + 20, true), usize: cd.getUint32(i + 24, true), off: cd.getUint32(i + 42, true) };
+    e.name = dec.decode(e.nameBytes);
+    // ZIP64 extra field holds the real sizes / offset when these are 0xffffffff.
+    for (let x = i + 46 + nl, end = x + xl; x + 4 <= end;) {
+      const id = cd.getUint16(x, true), len = cd.getUint16(x + 2, true);
+      if (id === 1) {
+        let q = x + 4;
+        if (e.usize === 0xffffffff) { e.usize = Number(cd.getBigUint64(q, true)); q += 8; }
+        if (e.csize === 0xffffffff) { e.csize = Number(cd.getBigUint64(q, true)); q += 8; }
+        if (e.off === 0xffffffff) { e.off = Number(cd.getBigUint64(q, true)); }
+      }
+      x += 4 + len;
+    }
+    entries.push(e);
     i += 46 + nl + xl + cl;
   }
-  return names;
+  return entries;
 }
+async function zipNames(file) { return (await zipEntries(file)).map((e) => e.name); }
+const pageOf = (name) => { const m = name.match(/(?:^|\/)caption(\d+)\.\w+$/i); return m ? +m[1] : 0; };
+// [[1,50],[52,900]] <-> Set of page numbers (compact to store).
+function toRanges(nums) {
+  const a = [...nums].sort((x, y) => x - y), out = [];
+  for (const n of a) { const last = out[out.length - 1]; if (last && n === last[1] + 1) last[1] = n; else out.push([n, n]); }
+  return out;
+}
+function fromRanges(r) { const s = new Set(); for (const [a, b] of r || []) for (let i = a; i <= b; i++) s.add(i); return s; }
 // Highest captionN in the ZIP, how many distinct pages, and gaps below the highest.
 async function zipPages(path) {
   try {
     const names = await zipNames(await zipHandles.get(path).getFile());
     const nums = new Set();
-    for (const n of names) { const m = n.match(/(?:^|\/)caption(\d+)\.\w+$/i); if (m) nums.add(+m[1]); }
+    let images = 0;
+    for (const n of names) { const k = pageOf(n); if (k) { nums.add(k); images++; } }
     const max = nums.size ? Math.max(...nums) : 0, missList = [];
     let miss = 0;
     for (let i = 1; i <= max; i++) if (!nums.has(i)) { miss++; if (missList.length < 10) missList.push(i); }
-    return { p: path, max, n: nums.size, miss, missList };
+    // images > distinct pages means the same page is in the ZIP more than once.
+    return { p: path, max, n: nums.size, miss, missList, r: toRanges(nums), dup: images - nums.size };
   } catch (e) { return { p: path, err: e.message }; }
 }
 async function listZips(dir, depth = 0, out = [], prefix = "") {
@@ -479,6 +512,12 @@ async function fileMenu(anchor, entries) {
     }
     const left = document.createElement("div"); left.className = "fm-left"; left.append(nm, stEl);
     row.append(left, show, open);
+    if (zs.bad && zs.all && zs.all.length) {
+      const fix = document.createElement("button"); fix.textContent = "🛠 Repair";
+      fix.title = `Open the book only at the ${zs.all.length} missing page(s), then save a new "(repaired)" ZIP next to this one. This file is kept.`;
+      fix.addEventListener("click", () => { closeMenu(); startRepair(key, p, zs.all); });
+      row.append(fix);
+    }
     m.append(row);
   }
   document.body.append(m);
@@ -486,3 +525,108 @@ async function fileMenu(anchor, entries) {
   m.style.top = (window.scrollY + r.bottom + 4) + "px";
   m.style.left = Math.max(8, window.scrollX + r.right - m.offsetWidth) + "px";
 }
+
+// ---- Repair: load only the missing pages, then write "<name> (repaired).zip" ----
+function bookFor(key) {
+  const r = MOODYS_ROWS.find((x) => x[3] === key);
+  if (r) return { url: r[6], name: nameOf(r) };
+  const it = chosenItems().find((x) => x.key === key);
+  return it ? { url: it.url, name: it.name } : null;
+}
+async function dirFor(path, write) {
+  const root = await UIDB.get("dir");
+  if (!root) throw new Error("check the folder again first");
+  if (write && root.requestPermission && (await root.requestPermission({ mode: "readwrite" })) !== "granted")
+    throw new Error("permission to save into the folder was not given");
+  let d = root;
+  for (const part of path.split("/").slice(0, -1)) d = await d.getDirectoryHandle(part);
+  return d;
+}
+async function startRepair(key, path, missing) {
+  const book = bookFor(key);
+  if (!book) { toast("Can't find this book's link."); return; }
+  try { await dirFor(path, true); } catch (e) { $("repairText").textContent = "Repair: " + e.message; return; }
+  const r = await chrome.runtime.sendMessage({ type: "repairStart", key, path, missing, url: book.url, name: book.name,
+    expected: typeof pageCounts[key] === "number" ? pageCounts[key] : 0 });
+  if (r && r.error) $("repairText").textContent = r.error;
+}
+let building = false;
+function renderRepair(f) {
+  const box = $("repairBox");
+  $("repairBuild").hidden = true; $("repairStop").hidden = true;
+  if (!f || f.mode !== "repair") { $("repairText").textContent = ""; box.style.display = "none"; return; }
+  box.style.display = "block";
+  const name = baseName(f.path || "");
+  if (f.running) { $("repairText").textContent = `🛠 Repairing “${name}”: ${f.note || f.status || "starting…"}`; $("repairStop").hidden = false; return; }
+  if (f.built) { $("repairText").textContent = f.built; return; }
+  $("repairText").textContent = `🛠 “${name}”: ${f.status}`;
+  if (f.done && f.stillMissing && f.stillMissing.length < f.missing.length) { $("repairBuild").hidden = false; buildRepaired(f, false); }
+}
+function sniffExt(b) {
+  if (b[0] === 0xff && b[1] === 0xd8) return "jpg";
+  if (b[0] === 0x89 && b[1] === 0x50) return "png";
+  if (b[0] === 0x47 && b[1] === 0x49) return "gif";
+  if (b[0] === 0x52 && b[1] === 0x49 && b[8] === 0x57) return "webp";
+  return "jpg";
+}
+async function buildRepaired(f, clicked) {
+  if (building) return;
+  const root = await UIDB.get("dir").catch(() => null);
+  if (!root) return;
+  // Saving into the folder needs your OK; without a click we only try if it was already given.
+  if (!clicked && root.queryPermission && (await root.queryPermission({ mode: "readwrite" })) !== "granted") return;
+  building = true;
+  try {
+    const dir = await dirFor(f.path, true);
+    const name = baseName(f.path);
+    const src = await (await dir.getFileHandle(name)).getFile();
+    $("repairText").textContent = "🛠 Building the repaired ZIP…";
+    const added = new Set(f.missing.filter((n) => !f.stillMissing.includes(n)));
+    const { images: imgs } = await chrome.runtime.sendMessage({ type: "repairImages", pages: [...added] });
+    const items = [];
+    // Pages from the old ZIP: copied as they are (not loaded into memory).
+    for (const e of await zipEntries(src)) {
+      if (/\/$/.test(e.name)) continue;
+      const h = new DataView(await src.slice(e.off, e.off + 30).arrayBuffer());
+      const start = e.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+      items.push({ page: pageOf(e.name) || 1e9, raw: { nameBytes: e.nameBytes, data: src.slice(start, start + e.csize), crc: e.crc, csize: e.csize, usize: e.usize, method: e.method } });
+    }
+    const have = new Set(items.map((i) => i.page));
+    for (const im of imgs) {
+      const n = +im.name.slice(7);
+      if (have.has(n)) continue;
+      let bytes;
+      if (im.stored) { const rec = await DB.get(im.stored); if (!rec) continue; bytes = new Uint8Array(rec.data); }
+      else { const res = await fetch(im.url).catch(() => null); if (!res || !res.ok) continue; bytes = new Uint8Array(await res.arrayBuffer()); }
+      have.add(n);
+      items.push({ page: n, name: `caption${n}.${sniffExt(bytes)}`, bytes });
+    }
+    items.sort((a, b) => a.page - b.page);
+    const zip = new ZipWriter();
+    for (const it of items) it.raw ? zip.addRaw(it.raw) : zip.add(it.name, it.bytes);
+    const blob = zip.finish();
+    const outName = name.replace(/(\s*\(repaired\))?\.zip$/i, "") + " (repaired).zip";
+    const fh = await dir.getFileHandle(outName, { create: true });
+    const w = await fh.createWritable();
+    await w.write(blob); await w.close();
+    // Check the new file the same way as the others.
+    const outPath = f.path.split("/").slice(0, -1).concat(outName).join("/");
+    zipHandles.set(outPath, fh);
+    const res = await zipPages(outPath);
+    const list = (folderHave[f.key] || []).filter((e) => fEntry(e).p !== outPath);
+    list.push(res);
+    folderHave[f.key] = list;
+    await chrome.storage.local.set({ folderHave });
+    const st = zipState(f.key, res);
+    f.built = `🛠 Saved “${outName}” next to the old file (kept): ${st.text}` + (st.all && st.all.length ? ` – still missing ${st.all.slice(0, 15).join(", ")}${st.all.length > 15 ? ", …" : ""}` : "") + ".";
+    await chrome.storage.local.set({ fill: f });
+    await chrome.runtime.sendMessage({ type: "clear" });
+  } catch (e) {
+    $("repairText").textContent = "🛠 Could not build the repaired ZIP: " + e.message;
+    $("repairBuild").hidden = false;
+  } finally { building = false; }
+}
+$("repairBuild").addEventListener("click", async () => { const { fill } = await chrome.storage.local.get({ fill: null }); if (fill) buildRepaired(fill, true); });
+$("repairStop").addEventListener("click", () => chrome.runtime.sendMessage({ type: "repairStop" }));
+chrome.storage.onChanged.addListener((ch) => { if (ch.fill) renderRepair(ch.fill.newValue); });
+chrome.storage.local.get({ fill: null }).then((st) => renderRepair(st.fill));
