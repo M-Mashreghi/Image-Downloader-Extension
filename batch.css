@@ -41,3 +41,5 @@ button.small2 { flex: 0 0 auto; padding: 5px 10px; font-size: 12px; font-weight:
 .pick a.nm:hover, #items a:hover { color: var(--blue); text-decoration: underline; }
 li.incomplete .st { color: #dc2626; }
 li .pg { color: var(--muted); }
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #111827; color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+#toast.show { opacity: 1; }

@@ -51,6 +51,19 @@ function shownRows() {
     .filter(({ r }) => pr.includes(r[0]))
     .filter(({ r, row }) => !q || (nameOf(r) + " " + r[4] + " " + row).toLowerCase().includes(q));
 }
+function copyName(text) {
+  navigator.clipboard.writeText(text).then(() => toast("Name copied ✓")).catch(() => {
+    const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select();
+    try { document.execCommand("copy"); toast("Name copied ✓"); } catch {} t.remove();
+  });
+}
+let toastTimer;
+function toast(msg) {
+  let el = document.getElementById("toast");
+  if (!el) { el = document.createElement("div"); el.id = "toast"; document.body.append(el); }
+  el.textContent = msg; el.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 1600);
+}
 function savePicked() { chrome.storage.local.set({ batchPick: [...picked] }); }
 function renderPick() {
   const box = $("pick");
@@ -68,7 +81,8 @@ function renderPick() {
     // The name is a link: click it to open the book on the site (in a new tab).
     const nm = document.createElement("a"); nm.className = "nm"; nm.textContent = nameOf(r);
     nm.href = r[6]; nm.target = "_blank"; nm.rel = "noopener"; nm.title = "Open this book on the site";
-    nm.addEventListener("click", (e) => e.stopPropagation());
+    // Click: open the book AND copy its name to the clipboard.
+    nm.addEventListener("click", (e) => { e.stopPropagation(); copyName(nameOf(r)); });
     const pri = document.createElement("span"); pri.className = "tag"; pri.textContent = "P" + r[0];
     l.append(cb, num, nm, pri);
     if (doneKeys.includes(r[3])) {
@@ -126,6 +140,7 @@ function render(b) {
     st.textContent = LABEL[it.status] || it.status;
     const a = document.createElement("a");
     a.href = it.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = it.name || it.url;
+    a.addEventListener("click", () => copyName(it.name || it.url));
     li.append(st, " ", a);
     if (it.pages) { const pg = document.createElement("span"); pg.className = "pg"; pg.textContent = " (" + it.pages + ")"; li.append(pg); }
     if (it.error) { const e = document.createElement("span"); e.className = "err"; e.textContent = " – " + it.error; li.append(e); }
