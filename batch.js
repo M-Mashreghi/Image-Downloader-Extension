@@ -45,11 +45,10 @@ let pageCounts = {};   // key -> number of pages (or "?"), from deep search
 let folderHave = {};   // key -> [zip files found in the checked folder]
 // A book counts as downloaded unless every ZIP of it in the folder is incomplete
 // (those are downloaded again).
-const isDone = (key) => {
-  const f = folderHave[key];
-  if (f && f.length && f.every((e) => zipState(key, e).bad)) return false;
-  return doneKeys.includes(key) || !!(f && f.length);
-};
+// A book with any ZIP in the folder is never downloaded from the start again:
+// incomplete ones are completed with Repair (only the missing pages).
+const isDone = (key) => doneKeys.includes(key) || !!(folderHave[key] && folderHave[key].length);
+const needsRepair = (key) => { const p = cleanPlan().find((x) => x.key === key); return p && p.fix ? p : null; };
 const fEntry = (e) => (typeof e === "string" ? { p: e } : e);
 // Is this ZIP complete? Compares the caption numbers inside with the book's page count.
 function zipState(key, e) {
@@ -238,10 +237,19 @@ $("start").addEventListener("click", async () => {
   }
   if (s.batch && s.batch.running) return;
   const skip = $("skipDone").checked;
-  const items = chosenItems().filter((it) => !(skip && isDone(it.key)))
+  const chosen = chosenItems();
+  const items = chosen.filter((it) => !(skip && isDone(it.key)))
     .map((it) => ({ ...it, status: "queued" }));
-  if (!items.length) { $("summary").textContent = src() === "moodys" && !picked.size ? "Tick the books you want in the list first." : "Nothing to download – check the list or untick “Skip books already downloaded”."; return; }
   const settings = { speed: $("speed").value, wait: Math.max(3, +$("wait").value || 10), gap: Math.max(0, +$("gap").value || 0) };
+  // Chosen books that already have an incomplete ZIP: complete those first (missing pages only).
+  const fixes = chosen.map((it) => needsRepair(it.key)).filter(Boolean);
+  if (fixes.length) {
+    await chrome.storage.local.set({ batchSettings: settings, afterRepair: items.length ? { items, settings } : null });
+    $("summary").textContent = `First completing ${fixes.length} incomplete ZIP${fixes.length > 1 ? "s" : ""} (missing pages only)` + (items.length ? `, then downloading ${items.length} new book${items.length > 1 ? "s" : ""}.` : ".");
+    await queueRepairs(fixes);
+    return;
+  }
+  if (!items.length) { $("summary").textContent = src() === "moodys" && !picked.size ? "Tick the books you want in the list first." : "Nothing to download – check the list or untick “Skip books already downloaded”."; return; }
   await chrome.storage.local.set({ batchSettings: settings });
   await chrome.runtime.sendMessage({ type: "batchStart", items, ...settings });
 });
@@ -461,12 +469,13 @@ function pageSummary() {
     const st = list.map((e) => zipState(k, e));
     if (st.some((x) => x.good)) good++; else if (st.every((x) => x.bad)) bad++; else open++;
   }
-  return `. Pages: ${good} complete, ${bad} incomplete (these will be downloaded again)` + (open ? `, ${open} not known yet (run Deep search for their page count)` : "");
+  return `. Pages: ${good} complete, ${bad} incomplete` + (bad ? " (🛠 Repair all fetches only their missing pages)" : "") + (open ? `, ${open} not known yet (run Deep search for their page count)` : "");
 }
 async function showFolder() {
   const { folderInfo: f } = await chrome.storage.local.get({ folderInfo: null });
   const handle = await UIDB.get("dir").catch(() => null);
   $("folderAgain").hidden = !handle; $("folderForget").hidden = !f;
+  $("repairAll").hidden = !f || !cleanPlan().some((p) => p.fix);
   $("cleanGo").hidden = !f || !Object.values(folderHave).some((l) => l.length > 1 || l.some((e) => zipState(keyOfList(l), e).bad));
   const el = $("folderStatus");
   if (!f) { el.textContent = ""; el.title = ""; return; }
@@ -590,7 +599,7 @@ function renderRepair(f) {
   else if (f.done && f.queued) {
     chrome.storage.local.get({ repairQueue: [] }).then(({ repairQueue }) => {
       if (repairQueue.length) $("repairText").textContent += ` No page loaded, so the other ${repairQueue.length} repair${repairQueue.length > 1 ? "s were" : " was"} stopped (the site may be refusing). Use 🧹 again later.`;
-      chrome.storage.local.set({ repairQueue: [] });
+      chrome.storage.local.set({ repairQueue: [], afterRepair: null });
     });
   }
 }
@@ -745,9 +754,19 @@ async function runClean(plan) {
     (queue.length ? ` Repairing ${queue.length} book${queue.length > 1 ? "s" : ""} one after another – keep this page open.` : "");
   if (queue.length) nextRepair();
 }
+async function queueRepairs(plans) {
+  const queue = plans.map((p) => ({ key: p.key, path: p.keep.p, missing: p.fix }));
+  try { await dirFor(queue[0].path, true); } catch (e) { $("repairText").textContent = "Repair: " + e.message; $("repairBox").style.display = "block"; return; }
+  await chrome.storage.local.set({ repairQueue: queue, repairTotal: queue.length });
+  nextRepair();
+}
 async function nextRepair() {
-  const { repairQueue: q } = await chrome.storage.local.get({ repairQueue: [] });
-  if (!q.length) return;
+  const { repairQueue: q, afterRepair } = await chrome.storage.local.get({ repairQueue: [], afterRepair: null });
+  if (!q.length) {
+    // Repairs done: now the crawl for the new books, if Start asked for it.
+    if (afterRepair) { await chrome.storage.local.set({ afterRepair: null }); await chrome.runtime.sendMessage({ type: "batchStart", items: afterRepair.items, ...afterRepair.settings }); }
+    return;
+  }
   const job = q.shift();
   await chrome.storage.local.set({ repairQueue: q });
   await chrome.runtime.sendMessage({ type: "repairClear" });
@@ -858,3 +877,9 @@ async function renameZip(path, bookName) {
     await checkFolder(root);
   } catch (e) { toast("Could not rename: " + e.message); }
 }
+
+$("repairAll").addEventListener("click", () => {
+  const fixes = cleanPlan().filter((p) => p.fix);
+  if (!fixes.length) { toast("No incomplete ZIPs with a known page count."); return; }
+  queueRepairs(fixes);
+});
