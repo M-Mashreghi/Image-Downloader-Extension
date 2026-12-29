@@ -125,6 +125,7 @@ async function batchSave(tabId, msg) {
     await putBatch(b);
     return { ...chk, batch: true };
   }
+  if (chk.expected) await saveCount(it.key, chk.expected);   // remember the book's page count
   it.pages = chk.expected ? `${chk.got}/${chk.expected} pages` : `${chk.got} pages (total not known)`;
   await setItem(b, { status: "saving" });
   const { skipSmall } = await chrome.storage.local.get({ skipSmall: false });

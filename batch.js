@@ -43,7 +43,32 @@ function chosenItems() {
 let doneKeys = [];
 let pageCounts = {};   // key -> number of pages (or "?"), from deep search
 let folderHave = {};   // key -> [zip files found in the checked folder]
-const isDone = (key) => doneKeys.includes(key) || !!folderHave[key];
+// A book counts as downloaded unless every ZIP of it in the folder is incomplete
+// (those are downloaded again).
+const isDone = (key) => {
+  const f = folderHave[key];
+  if (f && f.length && f.every((e) => zipState(key, e).bad)) return false;
+  return doneKeys.includes(key) || !!(f && f.length);
+};
+const fEntry = (e) => (typeof e === "string" ? { p: e } : e);
+// Is this ZIP complete? Compares the caption numbers inside with the book's page count.
+function zipState(key, e) {
+  e = fEntry(e);
+  const exp = typeof pageCounts[key] === "number" ? pageCounts[key] : 0;
+  if (e.err) return { text: "could not read ZIP", cls: "unknown" };
+  if (e.max == null) return { text: "not checked", cls: "unknown" };
+  if (!e.max) return { text: "no captionN pages inside", cls: "unknown" };
+  const miss = e.miss || 0;
+  if (exp) {
+    if (e.max >= exp && !miss) return { text: `✓ complete ${e.max}/${exp}`, cls: "good", good: true };
+    const lost = Math.max(0, exp - e.n);
+    const list = (e.missList || []).slice();
+    for (let i = e.max + 1; i <= exp && list.length < 10; i++) list.push(i);
+    return { text: `⚠ ${e.n}/${exp} pages` + (lost ? ` – ${lost} missing` : ""), cls: "bad", bad: true, list };
+  }
+  if (miss) return { text: `⚠ last page ${e.max}, ${miss} missing in between`, cls: "bad", bad: true, list: e.missList };
+  return { text: `last page ${e.max} – page count needed (Deep search)`, cls: "unknown" };
+}
 let picked = new Set();   // htids you ticked in the list
 
 // ---- The Moody's list with a checkbox per book ----
@@ -98,9 +123,12 @@ function renderPick() {
     l.append(pri);
     if (folderHave[r[3]]) {
       const f = document.createElement("span"); f.className = "tag folder";
-      const n = folderHave[r[3]].length;
-      f.textContent = "📁 in folder ×" + n;
-      f.title = "Click to open the file or its folder\n" + folderHave[r[3]].join("\n");
+      const list = folderHave[r[3]].map(fEntry), n = list.length;
+      const states = list.map((e) => zipState(r[3], e));
+      const st = states.find((x) => x.good) || states.find((x) => x.bad) || states[0];
+      f.textContent = "📁 in folder ×" + n + " · " + st.text;
+      f.className = "tag folder " + st.cls;
+      f.title = "Click to open the file or its folder\n" + list.map((e, i) => baseName(e.p) + " – " + states[i].text).join("\n");
       f.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); fileMenu(f, folderHave[r[3]]); });
       const x = document.createElement("button"); x.className = "unmark"; x.textContent = "✕"; x.title = "Remove the folder mark";
       x.addEventListener("click", async (e) => {
@@ -225,7 +253,7 @@ for (const el of document.querySelectorAll("input, textarea, select")) {
   el.addEventListener("change", async () => render((await chrome.storage.local.get({ batch: null })).batch));
 }
 chrome.storage.onChanged.addListener(async (ch) => {
-  if (ch.batchDone || ch.pageCounts || ch.folderHave) { await refreshCounts(); renderPick(); }
+  if (ch.batchDone || ch.pageCounts || ch.folderHave) { await refreshCounts(); renderPick(); showFolder(); }
   if (ch.scan) renderScan(ch.scan.newValue);
   if (ch.batch || ch.batchDone) render((await chrome.storage.local.get({ batch: null })).batch);
 });
@@ -306,9 +334,46 @@ function matchFiles(fileNames) {
   return { have, unmatched };
 }
 
+const zipHandles = new Map();   // path -> file handle
+// Read only the list of names inside a ZIP (its central directory at the end), not the images.
+async function zipNames(file) {
+  const tailLen = Math.min(file.size, 70000);
+  const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+  let eocd = -1;
+  for (let i = tailLen - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("not a ZIP");
+  let count = tail.getUint16(eocd + 10, true), size = tail.getUint32(eocd + 12, true), off = tail.getUint32(eocd + 16, true);
+  if (off === 0xffffffff || size === 0xffffffff || count === 0xffff) {   // ZIP64
+    const loc = eocd - 20;
+    if (loc < 0 || tail.getUint32(loc, true) !== 0x07064b50) throw new Error("bad ZIP64");
+    const z64off = Number(tail.getBigUint64(loc + 8, true));
+    const z = new DataView(await file.slice(z64off, z64off + 56).arrayBuffer());
+    size = Number(z.getBigUint64(40, true)); off = Number(z.getBigUint64(48, true));
+  }
+  const cd = new DataView(await file.slice(off, off + size).arrayBuffer());
+  const dec = new TextDecoder(), names = [];
+  for (let i = 0; i + 46 <= cd.byteLength && cd.getUint32(i, true) === 0x02014b50;) {
+    const nl = cd.getUint16(i + 28, true), xl = cd.getUint16(i + 30, true), cl = cd.getUint16(i + 32, true);
+    names.push(dec.decode(new Uint8Array(cd.buffer, i + 46, nl)));
+    i += 46 + nl + xl + cl;
+  }
+  return names;
+}
+// Highest captionN in the ZIP, how many distinct pages, and gaps below the highest.
+async function zipPages(path) {
+  try {
+    const names = await zipNames(await zipHandles.get(path).getFile());
+    const nums = new Set();
+    for (const n of names) { const m = n.match(/(?:^|\/)caption(\d+)\.\w+$/i); if (m) nums.add(+m[1]); }
+    const max = nums.size ? Math.max(...nums) : 0, missList = [];
+    let miss = 0;
+    for (let i = 1; i <= max; i++) if (!nums.has(i)) { miss++; if (missList.length < 10) missList.push(i); }
+    return { p: path, max, n: nums.size, miss, missList };
+  } catch (e) { return { p: path, err: e.message }; }
+}
 async function listZips(dir, depth = 0, out = [], prefix = "") {
   for await (const [name, h] of dir.entries()) {
-    if (h.kind === "file" && /\.zip$/i.test(name)) out.push(prefix + name);
+    if (h.kind === "file" && /\.zip$/i.test(name)) { out.push(prefix + name); zipHandles.set(prefix + name, h); }
     else if (h.kind === "directory" && depth < 2) await listZips(h, depth + 1, out, prefix + name + "/");
   }
   return out;
@@ -317,11 +382,29 @@ async function checkFolder(dir) {
   $("folderStatus").textContent = "Reading the folder…";
   const files = await listZips(dir);
   const { have, unmatched } = matchFiles(files);
+  const all = Object.values(have).flat();
+  let done = 0;
+  for (const key of Object.keys(have)) {
+    const out = [];
+    for (const p of have[key]) {
+      $("folderStatus").textContent = `Checking pages inside the ZIPs… ${++done} of ${all.length}`;
+      out.push(await zipPages(p));
+    }
+    have[key] = out;
+  }
   folderHave = have;
   const twice = Object.values(have).filter((a) => a.length > 1).length;
   const info = { folder: dir.name, files: files.length, books: Object.keys(have).length, twice, unmatched: unmatched.slice(0, 200), unmatchedCount: unmatched.length, at: Date.now() };
   await chrome.storage.local.set({ folderHave, folderInfo: info });
   showFolder();
+}
+function pageSummary() {
+  let good = 0, bad = 0, open = 0;
+  for (const [k, list] of Object.entries(folderHave)) {
+    const st = list.map((e) => zipState(k, e));
+    if (st.some((x) => x.good)) good++; else if (st.every((x) => x.bad)) bad++; else open++;
+  }
+  return `. Pages: ${good} complete, ${bad} incomplete (these will be downloaded again)` + (open ? `, ${open} not known yet (run Deep search for their page count)` : "");
 }
 async function showFolder() {
   const { folderInfo: f } = await chrome.storage.local.get({ folderInfo: null });
@@ -331,6 +414,7 @@ async function showFolder() {
   if (!f) { el.textContent = ""; el.title = ""; return; }
   el.textContent = `📁 “${f.folder}”: ${f.files} ZIP files – ${f.books} books in the list already have a ZIP` +
     (f.twice ? `, ${f.twice} of them more than once` : "") +
+    pageSummary() +
     (f.unmatchedCount ? `. ${f.unmatchedCount} files did not match any book (for example files with random names) – hover here to see them.` : ".");
   el.title = f.unmatched.join("\n");
 }
@@ -368,13 +452,18 @@ async function findDownload(path) {
 }
 function closeMenu() { const m = document.getElementById("fileMenu"); if (m) m.remove(); }
 document.addEventListener("click", (e) => { if (!e.target.closest("#fileMenu")) closeMenu(); });
-async function fileMenu(anchor, paths) {
+async function fileMenu(anchor, entries) {
+  const key = Object.keys(folderHave).find((k) => folderHave[k] === entries);
+  const paths = entries.map((e) => fEntry(e).p);
   closeMenu();
   const m = document.createElement("div"); m.id = "fileMenu";
   const { folderInfo } = await chrome.storage.local.get({ folderInfo: null });
-  for (const p of paths) {
+  for (const [i, p] of paths.entries()) {
     const row = document.createElement("div"); row.className = "fm-row";
     const nm = document.createElement("div"); nm.className = "fm-name"; nm.textContent = baseName(p);
+    const zs = zipState(key, entries[i]);
+    const stEl = document.createElement("span"); stEl.className = "fm-st " + zs.cls;
+    stEl.textContent = zs.text + (zs.list && zs.list.length ? " (missing " + zs.list.join(", ") + (zs.list.length >= 10 ? ", …" : "") + ")" : "");
     nm.title = (folderInfo ? folderInfo.folder + "/" : "") + p;
     const d = await findDownload(p);
     const show = document.createElement("button"); show.textContent = "📂 Open location";
@@ -388,7 +477,8 @@ async function fileMenu(anchor, paths) {
       show.addEventListener("click", note); open.addEventListener("click", note);
       nm.textContent += "  (not in Chrome's download list)";
     }
-    row.append(nm, show, open);
+    const left = document.createElement("div"); left.className = "fm-left"; left.append(nm, stEl);
+    row.append(left, show, open);
     m.append(row);
   }
   document.body.append(m);
