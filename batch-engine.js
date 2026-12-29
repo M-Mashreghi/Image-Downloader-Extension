@@ -52,6 +52,7 @@ async function nextBook(b) {
 async function batchStart(msg) {
   const old = await getBatch();
   if (old && old.running) return;
+  await scanStop(true);   // never search and download at the same time
   const b = { items: msg.items, idx: 0, running: true, finished: false, speed: msg.speed || "slow",
     wait: msg.wait || 10, gap: msg.gap || 0, tabId: null };
   await putBatch(b);
@@ -70,6 +71,7 @@ async function batchPause() {
 async function batchResume() {
   const b = await getBatch();
   if (!b || b.running) return;
+  await scanStop(true);
   b.running = true; b.finished = false;
   await nextBook(b);
 }

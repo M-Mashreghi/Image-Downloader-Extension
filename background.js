@@ -70,7 +70,7 @@ function pageCheck(expected) {
   return { expected, got, missing, incomplete: expected > 0 && got < expected };
 }
 
-function tabAllowed(tabId) { return onlyTabId == null || tabId === onlyTabId; }
+function tabAllowed(tabId) { return tabId !== scanTabId && (onlyTabId == null || tabId === onlyTabId); }
 
 function addImages(items, page, tabId) {
   if (!enabled || !pageAllowed(page) || !tabAllowed(tabId)) return 0;
@@ -179,6 +179,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "batchResume": await batchResume(); sendResponse({ ok: true }); break;
       case "batchStop": await batchStop(); sendResponse({ ok: true }); break;
       case "batchDone": await batchItemDone(msg); sendResponse({ ok: true }); break;
+      case "scanStart": sendResponse(await scanStart(msg)); break;
+      case "scanResume": await scanResume(); sendResponse({ ok: true }); break;
+      case "scanStop": await scanStop(msg.keep); sendResponse({ ok: true }); break;
       case "expectName":
         wantedNames.set(msg.url, msg.filename);
         sendResponse({ ok: true });
@@ -222,3 +225,4 @@ chrome.runtime.onInstalled.addListener(() => ready);
 // save the ZIP with the book's name -> next book. State lives in storage so it
 // survives the service worker sleeping.
 importScripts("batch-engine.js");
+importScripts("scan-engine.js");

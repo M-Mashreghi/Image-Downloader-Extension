@@ -326,11 +326,16 @@
 
   // How many pages the book has. HathiTrust writes it into the page
   // (HT.params.totalSeq = 842); otherwise use the highest "captionN" on the page.
-  function totalPages() {
+  function htTotal() {
     for (const sc of document.scripts) {
       const m = (sc.textContent || "").match(/HT\.params\.totalSeq\s*=\s*(\d+)/);
       if (m) return +m[1];
     }
+    return 0;
+  }
+  function totalPages() {
+    const t = htTotal();
+    if (t) return t;
     let max = 0;
     for (const el of document.querySelectorAll('[aria-labelledby^="caption"]')) {
       const m = el.getAttribute("aria-labelledby").match(/^caption(\d+)$/);
@@ -410,6 +415,7 @@
     if (msg.type === "state") setEnabled(msg.enabled);
     if (window !== window.top) return;
     if (msg.type === "autoscroll") sendResponse(msg.on ? startAuto(msg.speed, msg.name, msg.finish) : (stopAuto("Stopped"), { ok: true }));
+    else if (msg.type === "pageCount") sendResponse({ total: htTotal(), checking: siteIsChecking() });
     else if (msg.type === "autoscrollState") sendResponse({ running: !!auto, speed: auto ? auto.speedName : "" });
   });
 

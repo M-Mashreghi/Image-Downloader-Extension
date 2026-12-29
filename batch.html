@@ -33,7 +33,22 @@
       <label><input type="radio" name="src" value="custom"> My own list – one per line: <code>name [Tab] link</code> or just a link</label>
     </div>
     <textarea id="custom" rows="5" placeholder="Moody's Manual 1914	https://babel.hathitrust.org/cgi/pt?id=...&#10;https://babel.hathitrust.org/cgi/pt?id=..."></textarea>
-    <label class="opt2"><input type="checkbox" id="skipDone" checked> Skip books already downloaded (<span id="doneCount">0</span>)</label>
+    <label class="opt2"><input type="checkbox" id="skipDone" checked> Skip books already downloaded (<span id="doneCount">0</span>) or already in the checked folder</label>
+    <div class="tools">
+      <div class="row">
+        <button id="scanGo" class="small2">🔍 Deep search: count pages</button>
+        <button id="scanStop" class="small2">■ Stop search</button>
+        <span class="muted">Opens each ticked book (or your own list) one by one, reads how many pages it has, and shows it next to the name. Nothing is downloaded. Uses the “Pause between books” setting below.</span>
+      </div>
+      <p id="scanStatus" class="status"></p>
+      <div class="row">
+        <button id="folderPick" class="small2">📁 Check a folder…</button>
+        <button id="folderAgain" class="small2" hidden>↻ Check again</button>
+        <button id="folderForget" class="small2" hidden>Forget folder results</button>
+        <span class="muted">Choose the folder where your ZIPs are. Books that already have a ZIP there get a 📁 mark (copies like “(2)” count as the same book).</span>
+      </div>
+      <p id="folderStatus" class="status"></p>
+    </div>
   </section>
 
   <section class="card">
