@@ -509,9 +509,10 @@
       auto.holdPage = null; return false;
     }
     if (auto.holdPage !== waitFor) { auto.holdPage = waitFor; auto.holdSince = now; auto.forcedAt = 0; }
-    // HathiTrust's reader can't load a page again after it failed once. When nothing loads any
-    // more, let the crawl open the book again (after a pause); it goes on from this page.
-    if (book() && auto.kind === "batch" && auto.inRow >= 5 && !auto.asked) {
+    // A page that failed once often can't load again until the book is reopened (HathiTrust's
+    // reader is like that). When nothing loads any more, let the crawl open the book again after
+    // a pause instead of waiting here for ever.
+    if (auto.kind === "batch" && auto.inRow >= 5 && !auto.asked) {
       auto.asked = true;
       chrome.runtime.sendMessage({ type: "needCheck", kind: "stuck" }).catch(() => {});
     }
