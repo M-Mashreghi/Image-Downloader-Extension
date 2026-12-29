@@ -14,6 +14,7 @@
   let scanTimer = null;
   const names = new Map();      // url -> file name (from aria-labelledby)
   const blobDone = new Set();   // blob: URLs already captured
+  const captured = new Set();   // page names (caption12…) already sent to the collector
 
   // File name for an image, e.g. aria-labelledby="caption492" -> "caption492".
   function nameFor(el) {
@@ -74,7 +75,8 @@
     if ((!blob || !blob.size) && img) blob = await canvasBlob(img);   // 3) copy the picture on screen
     if (!blob || !blob.size) { blobDone.delete(u); return; }
     const dataUrl = await blobToDataUrl(blob);
-    chrome.runtime.sendMessage({ type: "foundBlob", dataUrl, name, source, page: location.href }).catch(() => {});
+    const r = await chrome.runtime.sendMessage({ type: "foundBlob", dataUrl, name, source, page: location.href }).catch(() => null);
+    if (name && r) captured.add(name);
   }
 
   // The page hook reports blob: images the instant they are put on screen.
@@ -122,7 +124,7 @@
     if (!pending.size || !enabled) { pending.clear(); return; }
     const urls = [...pending].map((u) => (names.has(u) ? { url: u, name: names.get(u) } : u));
     pending.clear();
-    urls.forEach((u) => reported.add(u.url || u));
+    urls.forEach((u) => { reported.add(u.url || u); if (u.name) captured.add(u.name); });
     chrome.runtime.sendMessage({ type: "found", urls, page: location.href }).catch(() => {});
   }
 
@@ -364,6 +366,8 @@
       auto.siteWait = waiting;
     }
     if (auto.siteWait) { auto.stuckSince = now; return; }
+    if (now - (auto.lastPageCheck || 0) > 400) { auto.lastPageCheck = now; auto.holding = pageHold(now); }
+    if (auto.holding) { auto.stuckSince = now; return; }
     if (auto.dynamic && now >= auto.phaseEnd) nextPhase(now);
     if (auto.paused) { auto.stuckSince = now; return; }
     const t = auto.targets[auto.i];
@@ -397,6 +401,56 @@
       return;
     }
     if (stuck > 10000) stopAuto("Reached the end");
+  }
+
+  // Don't scroll past a page that hasn't loaded yet: wait for it (up to 20 s),
+  // then note it and go on (the crawl goes back for noted pages before saving).
+  // If 5 pages in a row don't load, the site is probably limiting: wait without
+  // moving on until pages load again.
+  const PAGE_WAIT = 20000;
+  function visiblePages() {
+    const t = auto.targets[auto.i];
+    const root = t === document.scrollingElement || t === document.documentElement || t === document.body;
+    const box = root ? { top: 0, bottom: innerHeight } : t.getBoundingClientRect();
+    const out = [];
+    for (const el of document.querySelectorAll('[aria-labelledby^="caption"]')) {
+      const m = el.getAttribute("aria-labelledby").match(/^caption(\d+)$/);
+      if (!m) continue;
+      const r = el.getBoundingClientRect();
+      if (r.height && r.bottom > box.top + 5 && r.top < box.bottom - 5) out.push(+m[1]);
+    }
+    return out;
+  }
+  function pageHold(now) {
+    const vis = visiblePages();
+    if (!vis.length) return false;
+    auto.skipped ||= new Set(); auto.inRow ||= 0;
+    const waitFor = vis.filter((n) => !captured.has("caption" + n) && !auto.skipped.has(n)).sort((a, b) => a - b)[0];
+    if (auto.holdPage != null && captured.has("caption" + auto.holdPage)) auto.inRow = 0;   // it loaded
+    if (waitFor == null) {
+      if (vis.some((n) => captured.has("caption" + n))) auto.inRow = 0;
+      if (auto.holdPage != null) setBadgeText();
+      auto.holdPage = null; return false;
+    }
+    if (auto.holdPage !== waitFor) { auto.holdPage = waitFor; auto.holdSince = now; }
+    const limiting = auto.inRow >= 5;
+    if (!limiting && now - auto.holdSince > PAGE_WAIT) {
+      auto.skipped.add(waitFor); auto.inRow++;
+      auto.holdPage = null;
+      return pageHold(now);
+    }
+    if (auto.badge) {
+      auto.badge.textContent = limiting
+        ? `⏸ Pages stopped loading (page ${waitFor}) – the site may be limiting. Waiting; scrolling goes on when pages load again.`
+        : `⏳ Waiting for page ${waitFor} to load…`;
+      auto.badge.style.background = limiting ? "#dc2626" : "#2563eb";
+    }
+    return true;
+  }
+  function setBadgeText() {
+    if (!auto || !auto.badge) return;
+    auto.badge.style.background = "#2563eb";
+    auto.badge.textContent = "⬇ Auto-scrolling (" + (SPEED_LABEL[auto.speedName] || auto.speedName) + ") – click or press Esc to stop";
   }
 
   function stopAuto(msg) {
