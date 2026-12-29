@@ -2,7 +2,7 @@
 // Keeps the ordered, de-duplicated list of images (and the bytes of images made
 // inside pages) in IndexedDB, so nothing is lost when the service worker sleeps.
 importScripts("db.js");
-const SCRIPT_VERSION = "3.0.0";   // same as in manifest.json (see fresh.js)
+const SCRIPT_VERSION = "3.1.0";   // same as in manifest.json (see fresh.js)
 
 const ICON = (state) => ({
   16: `icons/${state}16.png`, 32: `icons/${state}32.png`,
@@ -314,6 +314,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ pages: tabImages(tab).filter((i) => pageNo(i.name) && i.stored && bookOf(i) === msg.id &&
           (!heightOf(i.source) || heightOf(i.source) >= (msg.height || 0) * 0.8)).map((i) => pageNo(i.name)) });
         break;
+      case "savedPage": {
+        // The book scrolls past a page that is here already: show that one instead of asking the site again.
+        const it = byPage.get(tab + "|" + msg.n), p = it && it.stored ? await DB.get(it.stored).catch(() => null) : null;
+        if (!p) { sendResponse({}); break; }
+        const b = new Uint8Array(p.data); let s = "";
+        for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+        sendResponse({ data: btoa(s), mime: p.type });
+        break;
+      }
       case "wait":
         // Timers in tabs you aren't looking at are slowed down by Chrome; here they aren't.
         await new Promise((ok) => setTimeout(ok, Math.min(20000, Math.max(0, +msg.ms || 0))));

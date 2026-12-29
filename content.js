@@ -83,14 +83,16 @@
     const r = await chrome.runtime.sendMessage({ type: "foundBlob", dataUrl: await blobToDataUrl(blob), name, source, page: location.href }).catch(() => null);
     // Only count it as saved when the collector confirms; otherwise allow another try.
     if (!r || !r.ok) return false;
-    if (name) captured.set(name, +((source || "").match(/[?&]height=(\d+)/) || [])[1] || 0);
+    const h = +((source || "").match(/[?&]height=(\d+)/) || [])[1] || 0;
+    if (name) captured.set(name, h);
+    if (book() && /^caption\d+$/.test(name)) ICReader.got(+name.slice(7), h);
     return true;
   }
 
   // Save the image behind a blob: URL (the page's own copy), named after its label.
   async function captureUrl(u, name, img, force) {
     if (!enabled || !u || (blobDone.has(u) && !force)) return false;
-    if (!force && /^caption\d+$/.test(name) && captured.has(name) && book()) return true;   // this page is here already
+    if (!force && /^caption\d+$/.test(name) && book() && (captured.has(name) || ICReader.has(+name.slice(7)))) return true;   // this page is here already
     blobDone.add(u);
     let blob = null, source = "";
     const fromPage = await askPage(u);                        // 1) the original file, kept by page-hook.js

@@ -19,6 +19,7 @@ const ICReader = (() => {
   const ROUNDS = 3;                                  // pages put aside are tried again after the rest of the book
   const LIMIT_WAITS = [60, 120, 240, 480, 900];      // seconds, when the site limits us without saying until when
   const TROUBLE_WAITS = [60, 120, 240, 480, 900];    // seconds, when five pages in a row fail
+  const HANDS_OFF = 30000;                           // ms the book isn't scrolled for you after you scrolled it yourself
   const CHECK = /just a moment|attention required|checking your browser|verify you are human|security verification/i;
 
   let run = null;          // the run in this tab, if any
@@ -104,14 +105,14 @@ const ICReader = (() => {
     return Math.max(s, me.siteGap) * 1000;           // never quicker than the site's own limit
   }
 
-  // The site states its limit, and how much of it is used up, with every picture.
+  // The site states its limit, and how much of it is used up, with every picture. That goes up with
+  // each picture (more for larger ones) and down by itself with time. So: full pace until half of it is
+  // used up, then slower the more is used up. It settles where as much goes down as comes on top.
   function heed(me, h) {
     const m = /(\d+)\s*requests?\s*\/\s*(\d*)\s*(s|m|h)/i.exec(h.get("x-choke-rate") || "");
     if (m && +m[1]) me.rateGap = ({ s: 1, m: 60, h: 3600 }[m[3].toLowerCase()] * (+m[2] || 1)) / +m[1];
     const used = parseFloat(h.get("x-choke-debt")) || 0, max = parseFloat(h.get("x-choke-max")) || 0;
-    if (max && used > max * 0.5) me.easing = true;               // half used up: slow down until most of it is free again
-    else if (!max || used < max * 0.2) me.easing = false;
-    me.siteGap = Math.max(me.rateGap, me.easing ? me.rateGap * 2.5 : 0, me.gentle || 0);
+    me.siteGap = Math.max(me.rateGap * (1 + (max ? 16 * Math.max(0, used / max - 0.5) : 0)), me.gentle || 0);
   }
 
   // How long the site wants us to stay away (ms), or 0 if it doesn't say.
@@ -158,8 +159,9 @@ const ICReader = (() => {
       // Make sure it's a whole picture, not one that was cut off on the way.
       const pic = blob.size ? await createImageBitmap(blob).catch(() => null) : null;
       if (!pic) return { kind: "trouble", why: "the picture arrived damaged", damaged: true };
+      me.steady = pic.width / 340;                   // seconds a page takes in the long run: a picture 680 wide counts as one, and half a one is forgotten every second
       pic.close();
-      return { kind: "ok", blob, url };
+      return { kind: "ok", blob, url, headers: [...r.headers].filter(([k]) => /^x-(image|choke|hathitrust-access)/.test(k)) };
     } catch (e) {
       return { kind: "trouble", why: ctl.signal.aborted ? "no answer" : "the connection failed" };
     } finally {
@@ -183,7 +185,7 @@ const ICReader = (() => {
       if (a.kind === "ok") {
         const r = await tell({ type: "foundBlob", dataUrl: await toDataUrl(a.blob), name: "caption" + n,
           source: `${location.origin}/cgi/imgsrv/image?id=${plainId(book().id)}&seq=${n}&height=${me.height}`, at: pageUrl(n) });
-        if (r && r.ok) { picture(me, a.blob); return "ok"; }
+        if (r && r.ok) { picture(me, a.blob); follow(me, n, a); return "ok"; }
         if (!alive()) { end(me, "The extension was updated. Reload this page (F5) and start again – it goes on from here.", "stop"); return "stop"; }
         if (r && r.why === "otherBook") { end(me, "This tab is used for another book now. Reload the page (F5) to go on here.", "stop"); return "stop"; }
         if (r && r.why === "off") { await wait(me, 3000, "Collecting is switched off. Turn it on in the extension's popup to go on."); continue; }
@@ -199,6 +201,7 @@ const ICReader = (() => {
         const s = a.wait > 0 ? a.wait + 5000 : LIMIT_WAITS[Math.min(me.limits || 0, LIMIT_WAITS.length - 1)] * 1000;
         const ms = Math.min(12 * 3600e3, Math.max(30000, s));
         me.limits = (me.limits || 0) + 1;
+        me.quietUntil = Date.now() + ms;
         me.gentle = Math.min(8, Math.max(me.gentle || 0, me.rateGap) * 1.5);
         me.siteGap = Math.max(me.siteGap, me.gentle);
         const t = new Date(Date.now() + ms);
@@ -214,13 +217,77 @@ const ICReader = (() => {
           : `The site wants to check that you're human. Reload this page (F5), pass the check, then start again – it goes on from page ${n}.`, "check");
         return "stop";
       }
-      if (a.kind === "denied") { me.denied.add(n); return "no"; }
+      if (a.kind === "denied") { me.denied.add(n); toHook({ do: "site", seq: n }); return "no"; }
       me.why.set(n, a.why);
       fresh = !!a.damaged;
       if (++tries >= TRIES) return "no";
       await wait(me, tries * 4000, `Page ${n}: ${a.why}. Trying again…`);
     }
     return "stop";
+  }
+
+  // ---- The book scrolls along (only to look at: saving doesn't need it) ----
+  // Whatever the reader shows it would ask from the site again. page-hook.js holds those requests
+  // back while a book is being saved and asks here ("wants"); the answer is the saved picture.
+  const toHook = (m) => window.postMessage({ __imageCollector: "along", ...m }, location.origin);
+  const hush = (me) => Date.now() < (me.quietUntil || 0);   // the site said to stay away: nothing at all is asked from it
+  function setAlong(me, on) {
+    me.along = on && me.kind !== "repair";           // a repair needs only a few pages, but the reader would load their neighbours too
+    toHook(me.along ? { do: "on" } : { do: "off", quiet: hush(me) });
+    if (me.ui) { me.ui.along.checked = me.along; me.ui.waits.textContent = ""; }
+    me.handsOff = 0;
+    if (me.along && me.shown) moveTo(me, me.shown);
+  }
+  // Page n was just saved: show it.
+  function follow(me, n, a) {
+    me.recent.set(n, { blob: a.blob, headers: a.headers });
+    if (me.recent.size > 8) me.recent.delete(me.recent.keys().next().value);
+    me.shown = n;
+    if (!me.along) return;
+    toHook({ do: "page", seq: n, ...me.recent.get(n) });
+    moveTo(me, n);
+  }
+  function moveTo(me, n) {
+    if (document.hidden || Date.now() < me.handsOff) return;
+    const el = document.querySelector(`.page.image[data-seq="${n}"]`);   // not in the plain-text view
+    let box = el && el.parentElement;
+    while (box && !(box.scrollHeight > box.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+    if (!box || box.dataset.view === "thumb") return;
+    toHook({ do: "moves" });
+    if (me.ui) me.ui.waits.textContent = "";
+    const way = el.getBoundingClientRect().top - box.getBoundingClientRect().top - 6;
+    if (Math.abs(way) > 3) box.scrollBy({ top: way, behavior: Math.abs(way) > box.clientHeight * 3 ? "instant" : "smooth" });
+    me.box = box; me.movedAt = Date.now();
+  }
+  window.addEventListener("message", async (e) => {
+    const d = e.data, me = run;
+    if (e.source !== window || !d || d.__imageCollector !== "wants") return;
+    const n = +d.seq, answer = (a) => toHook(a ? { do: "page", seq: n, ...a } : { do: "site", seq: n });
+    if (!me || me.over || !me.along) return answer();
+    if (d.height > me.height * 1.3 && Date.now() < me.handsOff) return answer();      // you zoomed in to read: that needs a larger picture
+    if (me.recent.has(n)) return answer(me.recent.get(n));
+    if (me.have.has(n)) return answer(await fromStore(n));                           // saved earlier
+    if (!me.next || !me.next.includes(n)) answer();                                  // else it's one of the next pages, and gets its picture when that is saved
+  });
+  async function fromStore(n) {
+    const r = await tell({ type: "savedPage", n });
+    if (!r || !r.data) return null;
+    return { blob: new Blob([Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0))], { type: r.mime }), headers: [["x-choke-allowed", "1"]] };
+  }
+  // You scroll or press a key yourself: the book is yours for half a minute.
+  function yours(e) {
+    const me = run;
+    if (!me || me.over || !me.along || !e.isTrusted || (me.ui && e.target === me.ui.host)) return;
+    if (e.type === "keydown" && !/^(Arrow|Page|Home|End|Enter| )/.test(e.key)) return;
+    if (e.type === "mousedown" && !(e.target instanceof Element && (e.target.closest("button, a, input, select, summary") || e.target.matches("main, html")))) return;   // main: its scroll bar
+    if (me.box && Date.now() - me.movedAt < 1500) me.box.scrollTo({ top: me.box.scrollTop, behavior: "instant" });   // stop where it is: Chrome ignores your wheel until a smooth scroll is over
+    if (Date.now() >= me.handsOff) { toHook({ do: "still" }); if (me.ui) me.ui.waits.textContent = " (waits while you scroll)"; }
+    me.handsOff = Date.now() + HANDS_OFF;
+  }
+  if (location.pathname.startsWith("/cgi/pt")) {
+    for (const t of ["wheel", "touchmove", "mousedown", "keydown"]) window.addEventListener(t, yours, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", () => { if (run && !run.over && run.along && run.shown) moveTo(run, run.shown); });   // back in this tab: go to where it is now
+    try { chrome.storage.onChanged.addListener((ch) => { if (ch.along && run && !run.over) setAlong(run, ch.along.newValue !== false); }); } catch {}
   }
 
   // ---- The whole book ----
@@ -242,6 +309,7 @@ const ICReader = (() => {
       let row = 0, troubles = 0;
       for (let i = 0; i < list.length && !me.stop; i++) {
         const n = list[i];
+        me.next = list.slice(i, i + 6);
         if (me.have.has(n)) continue;
         show(me);
         const r = await getPage(me, n);
@@ -287,15 +355,16 @@ const ICReader = (() => {
       stop();
     }
     const me = (run = { kind: opts.kind || "manual", speed: opts.speed || "normal", name: opts.name || "", finish: !!opts.finish,
-      want: [], have: new Set(), denied: new Set(), why: new Map(), times: [], began: Date.now(),
+      want: [], have: new Set(), denied: new Set(), why: new Map(), times: [], recent: new Map(), handsOff: 0, began: Date.now(),
       rateGap: RATE_GAP, siteGap: RATE_GAP, page: 0, stop: false, over: false });
     me.stopped = new Promise((ok) => { me.stopNow = ok; });
     me.want = opts.only && opts.only.length ? opts.only.filter((n) => n >= 1 && n <= b.total) : Array.from({ length: b.total }, (_, i) => i + 1);
     me.height = height();
     panel(me);
-    const st = await chrome.storage.local.get({ dynamicCfg: null }).catch(() => ({}));
+    const st = await chrome.storage.local.get({ dynamicCfg: null, along: true }).catch(() => ({}));
     me.dyn = st.dynamicCfg;
     me.have = (await saved(me)) || new Set();
+    setAlong(me, st.along !== false);
     // Tells Chrome this tab is doing something, so it isn't frozen while it's behind other tabs.
     try { navigator.locks.request("image-collector-" + Math.random(), () => me.stopped); } catch {}
     go(me).catch((e) => end(me, "Something went wrong: " + e.message + ". Start again – it goes on from here.", "stop"))
@@ -311,8 +380,9 @@ const ICReader = (() => {
   function end(me, text, kind) {
     if (me.over) return;
     me.over = true; me.stop = true; me.stopNow();
+    toHook({ do: "off", quiet: kind === "check" || hush(me) });
     show(me, text, kind);
-    if (me.ui) { me.ui.btn.textContent = "OK"; me.ui.btn.onclick = () => me.ui.host.remove(); }
+    if (me.ui) { me.ui.along.parentElement.hidden = true; me.ui.btn.textContent = "OK"; me.ui.btn.onclick = () => me.ui.host.remove(); }
   }
 
   // ---- The little panel in the corner ----
@@ -330,18 +400,22 @@ const ICReader = (() => {
       .txt { flex: 1; min-width: 0; } b { display: block; font-size: 14px; }
       .bar { height: 5px; border-radius: 3px; background: rgba(255,255,255,.3); margin: 6px 0; overflow: hidden; }
       .bar i { display: block; height: 100%; width: 0; background: #fff; }
+      label { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-size: 12px; cursor: pointer; } label[hidden] { display: none; }
+      input { margin: 0; accent-color: #fff; cursor: pointer; }
       button { flex: none; font: 600 12px system-ui, sans-serif; color: inherit; background: rgba(255,255,255,.2); border: 0; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
       button:hover { background: rgba(255,255,255,.35); }
-    </style><div class="box" role="status"><img alt="" hidden><div class="txt"><b></b><div class="bar"><i></i></div><span></span></div><button>Stop</button></div>`;
+    </style><div class="box" role="status"><img alt="" hidden><div class="txt"><b></b><div class="bar"><i></i></div><span></span><label title="Shows each page as soon as it's saved. When you scroll yourself, it waits half a minute."><input type="checkbox"><div>Scroll the book along<i></i></div></label></div><button>Stop</button></div>`;
     const $ = (s) => root.querySelector(s);
-    me.ui = { host, box: $(".box"), img: $("img"), t1: $("b"), bar: $(".bar i"), t2: $("span"), btn: $("button") };
+    me.ui = { host, box: $(".box"), img: $("img"), t1: $("b"), bar: $(".bar i"), t2: $("span"), btn: $("button"), along: $("input"), waits: $("label i") };
     me.ui.btn.onclick = stopByYou;
+    me.ui.along.onchange = () => { try { chrome.storage.local.set({ along: me.ui.along.checked }); } catch {} };
+    if (me.kind === "repair") me.ui.along.parentElement.hidden = true;
     (document.body || document.documentElement).appendChild(host);
     show(me, "Starting…");
   }
   function left(me) {                                // "about 2 h 10 min left"
     const t = me.times;
-    const each = t.length >= 5 ? (t[t.length - 1] - t[0]) / (t.length - 1) : Math.max(PAGE_PX / (SPEEDS[me.speed] || 200), me.siteGap) * 1000;
+    const each = Math.max((me.steady || 2) * 1000, t.length >= 5 ? (t[t.length - 1] - t[0]) / (t.length - 1) : Math.max(PAGE_PX / (SPEEDS[me.speed] || 200), me.siteGap) * 1000);
     const min = Math.ceil(each * me.want.filter((n) => !me.have.has(n)).length / 60000);
     return min >= 90 ? `about ${Math.floor(min / 60)} h ${min % 60} min left` : `about ${min} min left`;
   }
@@ -369,6 +443,8 @@ const ICReader = (() => {
 
   return {
     book, start, stop, stopByYou,
+    has: (n) => !!run && !run.over && (run.recent.has(n) || run.have.has(n)),   // saved by the run in this tab
+    got: (n, h) => { if (run && !run.over && h >= run.height * 0.8) run.have.add(n); },   // the reader loaded this page itself (you scrolled there) and it's stored: no need to ask for it again
     state: () => (run && !run.over ? { running: true, pages: true, speed: run.speed, done: doneOf(run), total: run.want.length } : null)
   };
 })();

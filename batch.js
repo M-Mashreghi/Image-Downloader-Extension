@@ -263,7 +263,8 @@ async function load() {
     $("speed").value = s.batchSettings.speed; $("wait").value = s.batchSettings.wait; $("gap").value = s.batchSettings.gap;
   }
   if (location.hash === "#dynamic") $("speed").value = "dynamic";
-  $("way").value = (await chrome.storage.local.get({ way: "pages" })).way;
+  const look = await chrome.storage.local.get({ way: "pages", along: true });
+  $("way").value = look.way; $("along").checked = look.along;
   showDyn(); showWay();
   render(s.batch);
   renderScan((await chrome.storage.local.get({ scan: null })).scan);
@@ -317,6 +318,7 @@ for (const el of document.querySelectorAll("input, textarea, select")) {
 chrome.storage.onChanged.addListener(async (ch) => {
   if (ch.batchDone || ch.pageCounts || ch.folderHave) { await refreshCounts(); renderPick(); showFolder(); }
   if (ch.scan) renderScan(ch.scan.newValue);
+  if (ch.along) $("along").checked = ch.along.newValue !== false;      // changed in the blue box on the book
   if (ch.progress) { progress = ch.progress.newValue || null; showProgress(); }
   if (ch.batch || ch.batchDone) render((await chrome.storage.local.get({ batch: null })).batch);
 });
@@ -349,12 +351,14 @@ function showWay() {
     const c = readDyn(), f = 1 / Math.max(0.01, 1 - c.stopPct / 100 * ((c.stopMin + c.stopMax) / 2) / ((c.stopMin + c.stopMax) / 2 + (c.runMin + c.runMax) / 2));
     s = Math.max(1.8, 770 / Math.max(5, (c.min + c.max) / 2)) * f;
   }
+  $("alongBox").hidden = $("way").value !== "pages";
   const min = Math.round(s * 1000 / 60);
   $("wayHint").textContent = $("way").value === "pages"
     ? `Works behind other tabs too. At this speed 1,000 pages take about ${min >= 90 ? Math.floor(min / 60) + " h " + (min % 60) + " min" : min + " min"}; never faster than the site allows (50 pages a minute at most).`
     : "The way of older versions. The site loads pages only while the crawl tab is in front of you.";
 }
 $("way").addEventListener("change", async () => { await chrome.storage.local.set({ way: $("way").value }); showWay(); });
+$("along").addEventListener("change", () => chrome.storage.local.set({ along: $("along").checked }));
 if (location.hash === "#dynamic") { $("speed").value = "dynamic"; showDyn(); }
 
 // ---- Deep search: count each book's pages (nothing is downloaded) ----
