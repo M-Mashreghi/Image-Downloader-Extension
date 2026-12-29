@@ -13,9 +13,12 @@ const nameOf = (r) => (r[1] + " - " + r[5] + partOf(r) + " - " + r[3]).replace(/
 
 // Always start at the first page of the book.
 function firstPage(url) {
+  // A HathiTrust "permanent link" leads to the same book.
+  url = url.replace(/^https?:\/\/hdl\.handle\.net\/2027\/([^?#\s]+).*$/i, (_, id) => "https://babel.hathitrust.org/cgi/pt?id=" + id);
   try {
-    const u = new URL(url);
+    let u = new URL(url);
     if (/hathitrust\.org$/.test(u.hostname) && u.pathname.startsWith("/cgi/pt")) {
+      u = new URL(url.replace(/;/g, "&"));            // older links: …pt?id=uc1.b2930652;seq=9
       u.searchParams.set("seq", "1");
       return u.href;
     }
@@ -182,7 +185,20 @@ async function refreshCounts() {
   $("mCount").textContent = MOODYS_ROWS.length;
 }
 
-const LABEL = { filling: "↩ filling in…", incomplete: "⚠ incomplete", queued: "waiting", loading: "opening…", waiting: "loading…", scrolling: "scrolling…", saving: "saving ZIP…", done: "✓ saved", failed: "✗ failed", skipped: "skipped" };
+// How far the running book (or repair) is, as its tab reports it. Shown in place,
+// so the list doesn't jump while you're reading it.
+let progress = null, liveEl = null, liveTab = null;
+function liveText(p) {
+  return ` – ${p.done} of ${p.total} pages (${p.total ? Math.floor((p.done / p.total) * 100) : 0}%)` + (p.note ? ". " + p.note : `, ${p.left}`);
+}
+function showProgress() {
+  const p = progress && progress.tab === liveTab ? progress : null;
+  if (liveEl) { liveEl.textContent = p ? liveText(p) : ""; liveEl.className = p && p.note ? "err" : "live"; }
+  const r = $("repairLive");
+  r.textContent = progress && progress.tab === repairTab ? liveText(progress) : "";
+}
+let repairTab = null;
+const LABEL = { filling: "↩ filling in…", incomplete: "⚠ incomplete", queued: "waiting", loading: "opening…", waiting: "loading…", pages: "saving pages…", scrolling: "scrolling…", saving: "saving ZIP…", done: "✓ saved", failed: "✗ failed", skipped: "skipped" };
 
 function render(b) {
   const list = $("items");
@@ -195,10 +211,12 @@ function render(b) {
     return;
   }
   const c = (st) => b.items.filter((i) => i.status === st).length;
-  const inc = b.items.find((i) => i.status === "incomplete");
-  const state = b.running ? "Running" : b.finished ? "Finished" : inc ? "⚠ Stopped – a book did not load completely (" + inc.error + "). Change the settings if you like and press Start to redo it from page 1. Status" : "Paused";
-  $("summary").textContent = `${state} – ${c("done")} saved, ${c("failed")} failed, ${b.items.length - c("done") - c("failed")} left of ${b.items.length}.`;
-  list.innerHTML = "";
+  const inc = b.items.find((i) => i.status === "incomplete"), nInc = c("incomplete");
+  const state = b.running ? "Running" : b.why && !b.finished ? b.why : b.finished ? "Finished" : inc ? "⚠ Stopped – a book did not load completely (" + inc.error + "). Change the settings if you like and press Start to go on with its missing pages. Status" : "Paused – Start goes on from where it stopped";
+  $("summary").textContent = `${state} – ${c("done")} saved, ${c("failed")} failed, ` + (nInc && (b.finished || b.running) ? `${nInc} with missing pages, ` : "") +
+    `${b.items.length - c("done") - c("failed") - (b.finished || b.running ? nInc : 0)} left of ${b.items.length}.` +
+    (b.finished && nInc ? " Books with missing pages are not saved; their pages are kept. Press Start later to try only the missing ones." : "");
+  list.innerHTML = ""; liveEl = null;
   b.items.forEach((it, i) => {
     const li = document.createElement("li");
     li.className = it.status + (i === b.idx && b.running ? " active" : "");
@@ -211,16 +229,33 @@ function render(b) {
     li.append(st, " ", a);
     if (!it.pages && typeof pageCounts[it.key] === "number") { const pg = document.createElement("span"); pg.className = "pg"; pg.textContent = " (" + pageCounts[it.key] + " pages)"; li.append(pg); }
     if (it.pages) { const pg = document.createElement("span"); pg.className = "pg"; pg.textContent = " (" + it.pages + ")"; li.append(pg); }
+    if (i === b.idx && b.running && it.status === "pages") {
+      liveEl = document.createElement("span"); liveTab = b.tabId;
+      li.append(liveEl);
+      showProgress();
+    } else if (it.kept && ["queued", "loading", "waiting"].includes(it.status)) {
+      const e = document.createElement("span"); e.className = "live"; e.textContent = ` – ${it.kept} pages are here already`; li.append(e);
+    }
+    if (it.note) { const e = document.createElement("span"); e.className = "err"; e.textContent = " – " + it.note; li.append(e); }
     if (it.error) { const e = document.createElement("span"); e.className = "err"; e.textContent = " – " + it.error; li.append(e); }
+    if (it.status === "incomplete" && it.kept) {
+      const s = document.createElement("button"); s.className = "small2 keepbtn"; s.textContent = `💾 Save the ${it.kept} pages anyway`;
+      s.title = "Saves a ZIP whose name says it's incomplete. The pages stay here, so Start can still get the missing ones.";
+      s.addEventListener("click", async () => { const r = await chrome.runtime.sendMessage({ type: "saveKept", key: it.key }); toast(r && r.ok ? "Saving…" : (r && r.error) || "Nothing to save."); });
+      li.append(" ", s);
+    }
     if (it.file) li.title = it.file;
     list.append(li);
   });
+  // Keep the running book in sight inside the list (without moving the page itself).
   const active = list.querySelector(".active");
-  if (active) active.scrollIntoView({ block: "nearest" });
+  if (active && b.idx !== shownIdx) { shownIdx = b.idx; list.scrollTop = active.offsetTop - list.offsetTop - list.clientHeight / 2; }
 }
+let shownIdx = -1;
 
 async function load() {
   await refreshCounts();
+  progress = (await chrome.storage.session.get({ progress: null })).progress;
   picked = new Set((await chrome.storage.local.get({ batchPick: [] })).batchPick);
   renderPick();
   const s = await chrome.storage.local.get({ batch: null, batchSettings: null });
@@ -228,25 +263,30 @@ async function load() {
     $("speed").value = s.batchSettings.speed; $("wait").value = s.batchSettings.wait; $("gap").value = s.batchSettings.gap;
   }
   if (location.hash === "#dynamic") $("speed").value = "dynamic";
-  showDyn();
+  $("way").value = (await chrome.storage.local.get({ way: "pages" })).way;
+  showDyn(); showWay();
   render(s.batch);
   renderScan((await chrome.storage.local.get({ scan: null })).scan);
   showFolder();
 }
 
+const readSettings = () => ({ speed: $("speed").value, wait: Math.max(3, +$("wait").value || 10), gap: Math.max(0, +$("gap").value || 0) });
 $("start").addEventListener("click", async () => {
   const s = await chrome.storage.local.get({ batch: null });
-  // A paused run continues where it stopped.
-  if (s.batch && s.batch.items && !s.batch.finished && !s.batch.running) {
-    await chrome.runtime.sendMessage({ type: "batchResume" });
+  const tabOpen = s.batch && s.batch.tabId != null && await chrome.tabs.get(s.batch.tabId).catch(() => null);
+  if (s.batch && s.batch.running && tabOpen) return;
+  // A paused run (or one whose tab is gone) continues where it stopped.
+  if (s.batch && s.batch.items && !s.batch.finished) {
+    const now = readSettings();
+    await chrome.storage.local.set({ batchSettings: now });
+    await chrome.runtime.sendMessage({ type: "batchResume", ...now });
     return;
   }
-  if (s.batch && s.batch.running) return;
   const skip = $("skipDone").checked;
   const chosen = chosenItems();
   const items = chosen.filter((it) => !(skip && isDone(it.key)))
     .map((it) => ({ ...it, status: "queued" }));
-  const settings = { speed: $("speed").value, wait: Math.max(3, +$("wait").value || 10), gap: Math.max(0, +$("gap").value || 0) };
+  const settings = readSettings();
   // Chosen books that already have an incomplete ZIP: complete those first (missing pages only).
   const fixes = chosen.map((it) => needsRepair(it.key)).filter(Boolean);
   if (fixes.length) {
@@ -277,6 +317,7 @@ for (const el of document.querySelectorAll("input, textarea, select")) {
 chrome.storage.onChanged.addListener(async (ch) => {
   if (ch.batchDone || ch.pageCounts || ch.folderHave) { await refreshCounts(); renderPick(); showFolder(); }
   if (ch.scan) renderScan(ch.scan.newValue);
+  if (ch.progress) { progress = ch.progress.newValue || null; showProgress(); }
   if (ch.batch || ch.batchDone) render((await chrome.storage.local.get({ batch: null })).batch);
 });
 load();
@@ -295,10 +336,25 @@ function readDyn() {
   c.stopPct = Math.min(100, Math.max(0, c.stopPct));
   return c;
 }
-chrome.storage.local.get({ dynamicCfg: DYN_DEFAULT }).then((st) => { fillDyn({ ...DYN_DEFAULT, ...st.dynamicCfg }); showDyn(); });
-for (const id of Object.values(DYN_FIELDS)) $(id).addEventListener("change", () => chrome.storage.local.set({ dynamicCfg: readDyn() }));
-$("dReset").addEventListener("click", () => { fillDyn(DYN_DEFAULT); chrome.storage.local.set({ dynamicCfg: DYN_DEFAULT }); });
-$("speed").addEventListener("change", showDyn);
+chrome.storage.local.get({ dynamicCfg: DYN_DEFAULT }).then((st) => { fillDyn({ ...DYN_DEFAULT, ...st.dynamicCfg }); showDyn(); showWay(); });
+for (const id of Object.values(DYN_FIELDS)) $(id).addEventListener("change", () => { chrome.storage.local.set({ dynamicCfg: readDyn() }); showWay(); });
+$("dReset").addEventListener("click", () => { fillDyn(DYN_DEFAULT); chrome.storage.local.set({ dynamicCfg: DYN_DEFAULT }); showWay(); });
+$("speed").addEventListener("change", () => { showDyn(); showWay(); });
+
+// ---- How HathiTrust books are saved, and about how long that takes ----
+const SECONDS = { veryslow: 12.8, slow: 6.4, slownormal: 3.9, normal: 2.6, normalfast: 1.8, fast: 1.8 };   // per page, inside the site's limit
+function showWay() {
+  let s = SECONDS[$("speed").value];
+  if (!s) {
+    const c = readDyn(), f = 1 / Math.max(0.01, 1 - c.stopPct / 100 * ((c.stopMin + c.stopMax) / 2) / ((c.stopMin + c.stopMax) / 2 + (c.runMin + c.runMax) / 2));
+    s = Math.max(1.8, 770 / Math.max(5, (c.min + c.max) / 2)) * f;
+  }
+  const min = Math.round(s * 1000 / 60);
+  $("wayHint").textContent = $("way").value === "pages"
+    ? `Works behind other tabs too. At this speed 1,000 pages take about ${min >= 90 ? Math.floor(min / 60) + " h " + (min % 60) + " min" : min + " min"}; never faster than the site allows (50 pages a minute at most).`
+    : "The way of older versions. The site loads pages only while the crawl tab is in front of you.";
+}
+$("way").addEventListener("change", async () => { await chrome.storage.local.set({ way: $("way").value }); showWay(); });
 if (location.hash === "#dynamic") { $("speed").value = "dynamic"; showDyn(); }
 
 // ---- Deep search: count each book's pages (nothing is downloaded) ----
@@ -413,7 +469,7 @@ async function zipPages(path, readSources) {
     let srcId = "", srcUrl = "", foreign = [], unverified = 0;
     const se = ents.find((e) => /(^|\/)_sources\.txt$/i.test(e.name));
     if (se) {
-      const txt = new TextDecoder().decode(await entryBytes(file, se));
+      const txt = new TextDecoder().decode(await entryBytes(file, se)).replace(/%3A/gi, ":").replace(/%2F/gi, "/").replace(/%24/g, "$");
       // The most common book id among the page links (…pt?id=nyp.334330…&seq=…).
       const count = {};
       for (const m of txt.matchAll(/[?&;]id=([A-Za-z0-9.$:_\/-]+)/g)) count[m[1]] = (count[m[1]] || 0) + 1;
@@ -610,10 +666,12 @@ async function startRepair(key, path, missing, queued) {
 let building = false;
 function renderRepair(f) {
   const box = $("repairBox");
-  $("repairBuild").hidden = true; $("repairStop").hidden = true;
-  if (!f || f.mode !== "repair") { $("repairText").textContent = ""; box.style.display = "none"; return; }
+  $("repairBuild").hidden = true; $("repairStop").hidden = true; $("repairLive").textContent = "";
+  if (!f || f.mode !== "repair") { repairTab = null; $("repairText").textContent = ""; box.style.display = "none"; return; }
   box.style.display = "block";
   const name = baseName(f.path || "");
+  repairTab = f.running && f.started ? f.tabId : null;
+  showProgress();
   if (f.running) { $("repairText").textContent = `🛠 Repairing “${name}”: ${f.note || f.status || "starting…"}`; $("repairStop").hidden = false; return; }
   if (f.built) { $("repairText").textContent = f.built; return; }
   $("repairText").textContent = `🛠 “${name}”: ${f.status}`;
@@ -645,7 +703,7 @@ async function buildRepaired(f, clicked) {
     const src = await (await dir.getFileHandle(name)).getFile();
     $("repairText").textContent = "🛠 Building the repaired ZIP…";
     const added = new Set(f.missing.filter((n) => !f.stillMissing.includes(n)));
-    const { images: imgs, tabId: repTab } = await chrome.runtime.sendMessage({ type: "repairImages", pages: [...added] });
+    const { images: imgs, tabId: repTab, book: repBook } = await chrome.runtime.sendMessage({ type: "repairImages", pages: [...added] });
     const items = [];
     const ents = await zipEntries(src);
     // Keep the old page list, minus pages being replaced; new pages get their own lines.
@@ -700,7 +758,7 @@ async function buildRepaired(f, clicked) {
     }
     f.built = `🛠 Saved “${outName}”${removedOld ? "" : " next to the old file (kept)"}: ${st.text}` + (st.all && st.all.length ? ` – still missing ${st.all.slice(0, 15).join(", ")}${st.all.length > 15 ? ", …" : ""}` : "") + "." + removedOld;
     await chrome.storage.local.set({ fill: f });
-    await chrome.runtime.sendMessage({ type: "clear", tabId: repTab });
+    await chrome.runtime.sendMessage({ type: "clear", tabId: repTab, book: repBook });
     if (f.queued) setTimeout(nextRepair, 2000);
   } catch (e) {
     $("repairText").textContent = "🛠 Could not build the repaired ZIP: " + e.message;

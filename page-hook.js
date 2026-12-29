@@ -11,12 +11,23 @@
   const MAX = 300;
   const blobs = new Map();          // blob: URL -> { blob, src }
   const sourceOf = new WeakMap();   // Blob -> URL it was downloaded from
+  // HathiTrust: the page pictures its reader downloaded, by their address. The reader
+  // sometimes throws a picture away without ever showing it, so don't wait for that.
+  const PAGE = /^https:\/\/babel\.hathitrust\.org\/cgi\/imgsrv\/image\?/;
+  const pages = new Map();          // address -> Blob (the last 40)
 
   const origBlob = Response.prototype.blob;
   Response.prototype.blob = function () {
-    const url = this.url;
+    const url = this.url, ok = this.ok;
     return origBlob.call(this).then((b) => {
-      try { if (url) sourceOf.set(b, url); } catch {}
+      try {
+        if (url) sourceOf.set(b, url);
+        if (ok && PAGE.test(url) && b.type.startsWith("image/")) {
+          pages.set(url, b);
+          if (pages.size > 40) pages.delete(pages.keys().next().value);
+          window.postMessage({ __imageCollector: "page", src: url }, "*");
+        }
+      } catch {}
       return b;
     });
   };
@@ -58,8 +69,11 @@
 
   window.addEventListener("message", async (e) => {
     const d = e.data;
-    if (e.source !== window || !d || d.__imageCollector !== "get") return;
-    const rec = blobs.get(d.url);
+    if (e.source !== window || !d) return;
+    // The extension's part of this page just started: tell it about pages that came before.
+    if (d.__imageCollector === "hello") { for (const src of pages.keys()) window.postMessage({ __imageCollector: "page", src }, "*"); return; }
+    if (d.__imageCollector !== "get") return;
+    const rec = d.src ? (pages.has(d.src) ? { blob: pages.get(d.src), src: d.src } : null) : blobs.get(d.url);
     if (!rec) { window.postMessage({ __imageCollector: "blob", id: d.id, ok: false }, "*"); return; }
     try {
       const buf = await rec.blob.arrayBuffer();

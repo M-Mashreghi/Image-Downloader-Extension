@@ -5,12 +5,16 @@ const SKIP_SMALL = params.get("skipSmall") === "1";
 const AUTO = params.get("auto") === "1";                 // started by auto-scroll "download & close"
 const BATCH = params.get("batch") === "1";               // part of a batch crawl
 const CLOSE_TAB = parseInt(params.get("closeTab") || "", 10);
-const TAB = parseInt(params.get("tab") || "", 10);           // whose images: each tab has its own
+const TAB = /^book:/.test(params.get("tab") || "") ? params.get("tab") : parseInt(params.get("tab") || "", 10);   // whose images: each tab has its own
+const NO_TAB = typeof TAB === "number" && isNaN(TAB);
+const KEEP = params.get("keep") === "1";                 // don't empty the collection afterwards
+const EXPECTED = parseInt(params.get("expected") || "", 10) || 0;   // the book's page count, if known
 const cleanName = (v) => (v || "").replace(/\.zip$/i, "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 100);
-// "Book name - Full View | HathiTrust Digital Library" -> "Book name"
-const bookTitle = (t) => (t || "").split(/\s+[|–—]\s+/)[0].replace(/\s*-\s*(Full|Search[- ]?Only|Limited) View\s*$/i, "").replace(/[.\s…]+$/, "");
+// "#12 (p.4) - Book name - Full View | HathiTrust Digital Library" -> "Book name"
+const bookTitle = (t) => (t || "").replace(/^#\d+(\s*\([^)]*\))?\s+-\s+/, "").split(/\s+[|–—]\s+/)[0].replace(/\s*-\s*(Full|Search[- ]?Only|Limited) View\s*$/i, "").replace(/[.\s…]+$/, "");
 const TITLE = cleanName(bookTitle(params.get("title"))).slice(0, 80);
-const NAME = cleanName(params.get("name"));               // the name typed in the popup
+const MARK = cleanName(params.get("mark"));                 // "(incomplete, 11 of 12 pages)"
+const NAME = [cleanName(params.get("name")), MARK].filter(Boolean).join(" ");   // the name typed in the popup, or the book's name
 const MIN_SIDE = 50;
 const CONCURRENCY = 6;
 
@@ -85,7 +89,10 @@ function stamp() {
 }
 
 async function run() {
-  const { images } = await chrome.runtime.sendMessage({ type: "getImages", tabId: isNaN(TAB) ? null : TAB });
+  let { images } = await chrome.runtime.sendMessage({ type: "getImages", tabId: NO_TAB ? null : TAB });
+  // A whole book: its pages in order, without the website's own logos and icons.
+  const pageOf = (im) => { const m = (im.name || "").match(/^caption(\d+)$/); return m ? +m[1] : 0; };
+  if (AUTO && (EXPECTED || KEEP)) images = images.filter(pageOf).sort((a, b) => pageOf(a) - pageOf(b));
   const total = images.length;
   if (!total) { $("status").textContent = "No images collected yet."; return batchReport(false, "no images were collected"); }
 
@@ -109,6 +116,18 @@ async function run() {
     }
   }
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, worker));
+
+  // Never save a book as finished when a page couldn't be read back from the disk.
+  if (AUTO && EXPECTED) {
+    const got = new Set();
+    images.forEach((im, i) => { if (results[i] && pageOf(im) <= EXPECTED) got.add(pageOf(im)); });
+    if (got.size < EXPECTED) {
+      const why = `${EXPECTED - got.size} of ${EXPECTED} pages could not be read back`;
+      $("status").textContent = `Not saved: ${why}. Nothing was closed or cleared.`;
+      $("detail").textContent = failed.slice(0, 20).join("\n");
+      return batchReport(false, why);
+    }
+  }
 
   $("status").textContent = "Creating ZIP…";
   const zip = new ZipWriter();
@@ -167,7 +186,7 @@ async function saveZip(url, filename) {
   const askName = !NAME && !TITLE;
   // If Chrome refuses a name, try simpler versions so saving (and the automatic
   // close afterwards) never gets stuck on the file name.
-  const simple = filename.replace(/\.zip$/i, "").replace(/\.{2,}|…/g, " ").replace(/['`’]/g, "").replace(/[^\p{L}\p{N} _().,-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  const simple = filename.replace(/\.zip$/i, "").replace(/\.{2,}|…/g, " ").replace(/['`’]/g, "").replace(/[^\p{L}\p{N} _().,-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60) + (MARK ? " (incomplete)" : "");
   const tries = [...new Set([filename, simple ? simple + ".zip" : "", `book_${stamp()}.zip`].filter(Boolean))];
   let lastError = "";
   for (const name of tries) {
@@ -211,7 +230,7 @@ async function autoSave(url, filename, n) {
     return;
   }
   $("status").textContent = `Done! ${n} images saved to ${filename}. Closing…`;
-  await chrome.runtime.sendMessage({ type: "clear", tabId: isNaN(TAB) ? null : TAB });
+  if (!KEEP) await chrome.runtime.sendMessage({ type: "clear", tabId: NO_TAB ? null : TAB });
   if (BATCH) return batchReport(true, filename);
   if (CLOSE_TAB) await chrome.tabs.remove(CLOSE_TAB).catch(() => {});
   setTimeout(async () => {

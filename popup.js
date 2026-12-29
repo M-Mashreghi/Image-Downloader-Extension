@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 let currentHost = "";
+let bookPages = 0;   // a HathiTrust book: its pages are saved one by one, without scrolling
 let curTab = null;   // the tab you're looking at: the popup shows and saves only its images
 
 async function activeHost() {
@@ -15,7 +16,7 @@ function render(state) {
   $("clear").disabled = state.count === 0;
   $("siteOnly").checked = !!state.siteOnly;
   $("siteName").textContent = state.siteOnly || (currentHost ? currentHost : "");
-  $("hint").textContent = state.enabled
+  if (!bookPages) $("hint").textContent = state.enabled
     ? "Collecting… scroll around and open pages to grab more."
     : "Turn it on, then browse. Every image you see is added.";
 }
@@ -48,15 +49,19 @@ chrome.storage.local.get({ skipSmall: false }).then((s) => { $("skipSmall").chec
 $("skipSmall").addEventListener("change", (e) => chrome.storage.local.set({ skipSmall: e.target.checked }));
 
 chrome.storage.onChanged.addListener(refresh);
+chrome.runtime.onMessage.addListener((m) => { if (m && m.type === "count" && m.tab === curTab) refresh(); });   // a new image
 chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => { curTab = t ? t.id : null; return activeHost(); })
   .then((h) => { currentHost = h; refresh(); });
 
 // ---- Auto-scroll ----
 let autoRunning = false;
-function renderAuto(running) {
+function renderAuto(running, r) {
   autoRunning = running;
-  $("autoBtn").textContent = running ? "■ Stop scrolling" : "⬇ Auto-scroll";
+  $("autoBtn").textContent = running ? (r && r.pages ? `■ Stop (${r.done} of ${r.total})` : "■ Stop scrolling")
+    : bookPages ? `⬇ Save all ${bookPages} pages` : "⬇ Auto-scroll";
   $("autoBtn").classList.toggle("running", running);
+  if (bookPages) $("hint").textContent = `This is a book of ${bookPages} pages.`;
+  if (bookPages) $("autoHint").textContent = "Saves this book page by page. You can use other tabs meanwhile; pages that are here already aren't asked for again.";
 }
 async function activeTabId() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -64,8 +69,11 @@ async function activeTabId() {
 }
 chrome.storage.local.get({ speed: "normal" }).then((s) => { $("speed").value = s.speed; });
 $("speed").addEventListener("change", (e) => chrome.storage.local.set({ speed: e.target.value }));
-activeTabId().then((id) => chrome.tabs.sendMessage(id, { type: "autoscrollState" }))
-  .then((r) => renderAuto(!!(r && r.running))).catch(() => {});
+activeTabId().then((id) => chrome.tabs.sendMessage(id, { type: "autoscrollState" })).then(async (r) => {
+  const { way } = await chrome.storage.local.get({ way: "pages" });
+  bookPages = way !== "scroll" && r && r.book ? r.book : 0;
+  renderAuto(!!(r && r.running), r);
+}).catch(() => {});
 $("autoBtn").addEventListener("click", async () => {
   try {
     const id = await activeTabId();
@@ -76,7 +84,7 @@ $("autoBtn").addEventListener("click", async () => {
       if (r && r.ok) { renderAuto(true); window.close(); }
       else $("autoHint").textContent = (r && r.error) || "Couldn't scroll this page.";
     } else {
-      await chrome.tabs.sendMessage(id, { type: "autoscroll", on: false });
+      await chrome.tabs.sendMessage(id, { type: "autoscroll", on: false, byYou: true });
       renderAuto(false);
     }
   } catch {
@@ -93,7 +101,7 @@ let pageTitle = "";
 chrome.storage.local.get({ zipName: "" }).then((s) => { $("zipName").value = s.zipName; });
 $("zipName").addEventListener("input", (e) => chrome.storage.local.set({ zipName: e.target.value }));
 chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => {
-  if (t && t.title && /^https?:/.test(t.url || "")) { pageTitle = t.title; $("zipName").placeholder = t.title.split(/\s+[|–—]\s+/)[0].slice(0, 60); }
+  if (t && t.title && /^https?:/.test(t.url || "")) { pageTitle = t.title; $("zipName").placeholder = t.title.replace(/^#\d+(\s*\([^)]*\))?\s+-\s+/, "").split(/\s+[|–—]\s+/)[0].replace(/\s*-\s*(Full|Search[- ]?Only|Limited) View\s*$/i, "").slice(0, 60); }
 });
 
 $("batchBtn").addEventListener("click", () => { chrome.tabs.create({ url: chrome.runtime.getURL("batch.html") }); window.close(); });

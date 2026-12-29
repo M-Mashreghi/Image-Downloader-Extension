@@ -20,6 +20,7 @@ async function saveCount(key, n) {
 }
 
 async function scanOpen(s) {
+  delete s.nextAt;
   if (s.idx >= s.items.length) { s.running = false; s.finished = true; s.note = ""; await putScan(s); return; }
   const it = s.items[s.idx];
   s.note = ""; s.tries = 0;
@@ -63,7 +64,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
 
 async function scanAsk(tabId) {
   const s = await getScan();
-  if (!s || !s.running || s.tabId !== tabId) return;
+  if (!s || !s.running || s.tabId !== tabId || s.nextAt) return;   // nextAt: already counted, pausing
   const it = s.items[s.idx];
   const r = await chrome.tabs.sendMessage(tabId, { type: "pageCount" }).catch(() => null);
   if (r && r.checking) {
@@ -83,16 +84,19 @@ async function scanAsk(tabId) {
   await saveCount(it.key, n);
   n === "?" ? s.unknown++ : s.found++;
   s.idx++;
+  // (Also checked by the watch timer: the service worker may sleep during a long pause.)
+  s.nextAt = Date.now() + (s.gap || 0) * 1000;
   await putScan(s);
+  watchOn();
   scanTimers.set(tabId, setTimeout(async () => {
     const cur = await getScan();
-    if (cur && cur.running) scanOpen(cur);
+    if (cur && cur.running && cur.nextAt) scanOpen(cur);
   }, (s.gap || 0) * 1000));
 }
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
+async function scanTabClosed(tabId) {
   const s = await getScan();
   if (!s || s.tabId !== tabId) return;
   s.tabId = null; s.running = false; s.note = "";
   await putScan(s);   // paused; Start search continues
-});
+}

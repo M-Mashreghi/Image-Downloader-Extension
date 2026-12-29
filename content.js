@@ -14,7 +14,10 @@
   let scanTimer = null;
   const names = new Map();      // url -> file name (from aria-labelledby)
   const blobDone = new Set();   // blob: URLs already captured
-  const captured = new Set();   // page names (caption12…) already sent to the collector
+  const captured = new Map();   // page names (caption12…) already stored -> height of the picture (0: not known)
+  const book = () => (typeof ICReader !== "undefined" ? ICReader.book() : null);   // a HathiTrust book (reader.js)
+  // False when the extension was updated or reloaded: this copy can't reach it any more.
+  const alive = () => { try { return !!(chrome.runtime && chrome.runtime.id); } catch { return false; } };
 
   // File name for an image, e.g. aria-labelledby="caption492" -> "caption492".
   function nameFor(el) {
@@ -53,18 +56,41 @@
     const cb = waiting.get(d.id);
     if (cb) { waiting.delete(d.id); cb(d); }
   });
-  function askPage(url) {
+  function askPage(url, src) {
     return new Promise((resolve) => {
       const id = ++reqId;
       const t = setTimeout(() => { waiting.delete(id); resolve(null); }, 8000);
       waiting.set(id, (d) => { clearTimeout(t); resolve(d.ok ? d : null); });
-      window.postMessage({ __imageCollector: "get", id, url }, "*");
+      window.postMessage({ __imageCollector: "get", id, url, src }, "*");
     });
+  }
+
+  // A page picture the HathiTrust reader downloaded: store it as captionN right away,
+  // whether or not the reader ever shows it.
+  const busy = new Set();
+  async function capturePage(src) {
+    if (!enabled || !book() || !book().open) return;
+    const q = new URL(src).searchParams, name = "caption" + q.get("seq"), h = +q.get("height") || 0;
+    if (!/^caption\d+$/.test(name) || (captured.has(name) && captured.get(name) >= h) || busy.has(src)) return;
+    busy.add(src);
+    try {
+      const d = await askPage("", src);
+      if (d) await store(new Blob([d.buf], { type: d.type }), name, src);
+    } finally { busy.delete(src); }
+  }
+  async function store(blob, name, source) {
+    if (!alive()) return false;
+    const r = await chrome.runtime.sendMessage({ type: "foundBlob", dataUrl: await blobToDataUrl(blob), name, source, page: location.href }).catch(() => null);
+    // Only count it as saved when the collector confirms; otherwise allow another try.
+    if (!r || !r.ok) return false;
+    if (name) captured.set(name, +((source || "").match(/[?&]height=(\d+)/) || [])[1] || 0);
+    return true;
   }
 
   // Save the image behind a blob: URL (the page's own copy), named after its label.
   async function captureUrl(u, name, img, force) {
     if (!enabled || !u || (blobDone.has(u) && !force)) return false;
+    if (!force && /^caption\d+$/.test(name) && captured.has(name) && book()) return true;   // this page is here already
     blobDone.add(u);
     let blob = null, source = "";
     const fromPage = await askPage(u);                        // 1) the original file, kept by page-hook.js
@@ -77,10 +103,7 @@
       blob = await canvasBlob(img);
     }
     if (!blob || !blob.size) { blobDone.delete(u); return false; }
-    const dataUrl = await blobToDataUrl(blob);
-    const r = await chrome.runtime.sendMessage({ type: "foundBlob", dataUrl, name, source, page: location.href }).catch(() => null);
-    // Only count it as saved when the collector confirms; otherwise allow another try.
-    if (r && r.ok) { if (name) captured.add(name); return true; }
+    if (await store(blob, name, source)) return true;
     blobDone.delete(u);
     return false;
   }
@@ -88,7 +111,9 @@
   // The page hook reports blob: images the instant they are put on screen.
   window.addEventListener("message", (e) => {
     const d = e.data;
-    if (e.source !== window || !d || d.__imageCollector !== "shown") return;
+    if (e.source !== window || !d) return;
+    if (d.__imageCollector === "page") { capturePage(String(d.src)).catch(() => {}); return; }
+    if (d.__imageCollector !== "shown") return;
     const label = String(d.label || "").trim().split(/\s+/)[0];
     // Pass the <img> too, so a copy of the picture on screen can be used if the file can't be read.
     let img = null;
@@ -133,7 +158,8 @@
     if (!pending.size || !enabled) { pending.clear(); return; }
     const urls = [...pending].map((u) => (names.has(u) ? { url: u, name: names.get(u) } : u));
     pending.clear();
-    urls.forEach((u) => { reported.add(u.url || u); if (u.name) captured.add(u.name); });
+    if (!alive()) return stop();
+    urls.forEach((u) => { reported.add(u.url || u); if (u.name) captured.set(u.name, 0); });
     chrome.runtime.sendMessage({ type: "found", urls, page: location.href }).catch(() => {});
   }
 
@@ -186,10 +212,12 @@
     } catch {}
   }
 
+  const PICTURES = "img, source, image, video, input[type=image]";
   // Full page scan, done in small chunks so the page stays responsive.
   function fullScan() {
     if (!enabled) return;
-    const all = document.querySelectorAll("*");
+    const light = !!book();                      // a book of 2,800 pages is a huge page: look only at its pictures
+    const all = document.querySelectorAll(light ? PICTURES : "*");
     let i = 0;
     const step = (deadline) => {
       if (!enabled) return;
@@ -197,7 +225,7 @@
       while (i < all.length && performance.now() < end) {
         const el = all[i++];
         scanElement(el);
-        scanComputed(el);
+        if (!light) scanComputed(el);
       }
       if (i < all.length) schedule(step);
     };
@@ -209,8 +237,11 @@
     else setTimeout(fn, 16);
   }
 
+  // The searchable text HathiTrust lays over each page: thousands of words, never a picture.
+  const TEXT = ".ocr_page, .ocrx_block, .ocr_par, .ocr_line, .ocrx_word";
   function scanSubtree(node) {
-    if (!(node instanceof Element)) return;
+    if (!(node instanceof Element) || node.matches(TEXT)) return;
+    if (book()) { scanElement(node); node.querySelectorAll(PICTURES).forEach(scanElement); return; }
     scanElement(node);
     scanComputed(node);
     const kids = node.querySelectorAll("*");
@@ -230,7 +261,7 @@
     observer = new MutationObserver((muts) => {
       for (const m of muts) {
         if (m.type === "childList") m.addedNodes.forEach(scanSubtree);
-        else if (m.type === "attributes") { scanElement(m.target); if (m.attributeName !== "src") scanComputed(m.target); }
+        else if (m.type === "attributes") { scanElement(m.target); if (m.attributeName !== "src" && !book()) scanComputed(m.target); }
       }
     });
     observer.observe(document.documentElement, {
@@ -250,8 +281,12 @@
   }
 
   function setEnabled(on) {
+    const was = enabled;
     enabled = !!on;
-    if (enabled) { reported.clear(); blobDone.clear(); start(); } else stop();
+    if (enabled) {
+      reported.clear(); blobDone.clear(); captured.clear(); start();
+      if (!was && book()) window.postMessage({ __imageCollector: "hello" }, "*");   // pages the reader loaded before we were here
+    } else stop();
   }
 
   // ---- Auto-scroll (top frame only): slowly scrolls the page so lazy images load ----
@@ -285,19 +320,25 @@
       background: "#2563eb", color: "#fff", font: "600 13px system-ui, sans-serif", borderRadius: "8px",
       boxShadow: "0 2px 10px rgba(0,0,0,.3)", cursor: "pointer"
     });
-    b.addEventListener("click", () => stopAuto("Stopped"));
+    b.addEventListener("click", stopByYou);
     (document.body || document.documentElement).appendChild(b);
     return b;
   }
 
-  function onKey(e) { if (e.key === "Escape") stopAuto("Stopped"); }
+  function onKey(e) { if (e.key === "Escape") stopByYou(); }
+  function stopByYou() {
+    const batch = auto && auto.kind === "batch";
+    stopAuto("Stopped");
+    if (batch && alive()) chrome.runtime.sendMessage({ type: "stoppedByYou" }).catch(() => {});   // the crawl pauses too
+  }
 
-  function startAuto(speedName, zipName, forceFinish) {
+  function startAuto(speedName, zipName, forceFinish, kind) {
+    if (auto && kind === "batch" && auto.kind === kind) return { ok: true, already: true };
     stopAuto();
     const targets = scrollTargets();
     if (!targets.length) return { ok: false, error: "Nothing to scroll on this page." };
     const speed = SPEEDS[speedName] || SPEEDS.normal;
-    auto = { targets, i: 0, speedName, step: speed / 10, lastPos: -1, stuckSince: Date.now(), carry: 0, finish: false, zipName: zipName || "",
+    auto = { targets, i: 0, speedName, step: speed / 10, lastPos: -1, stuckSince: Date.now(), carry: 0, finish: false, zipName: zipName || "", kind: kind || "manual",
       dynamic: speedName === "dynamic", phaseEnd: 0, paused: false, siteWait: false, dyn: null };
     chrome.storage.local.get({ dynamicCfg: null }).then((st) => { if (auto && st.dynamicCfg) auto.dyn = st.dynamicCfg; });
     if (forceFinish) auto.finish = true;   // batch crawl always downloads at the end
@@ -309,14 +350,29 @@
     for (const t of targets) t.scrollTop = 0;
     auto.badge.textContent = "⬆ Going to the first page…";
     const me = auto;
-    setTimeout(() => {
+    setTimeout(async () => {
       if (auto !== me) return;
       for (const t of targets) t.scrollTop = 0;
+      await skipSaved(me);
+      if (auto !== me) return;
       me.badge.textContent = "⬇ Auto-scrolling (" + (SPEED_LABEL[speedName] || speedName) + ") – click or press Esc to stop";
       me.stuckSince = Date.now();
       me.timer = setInterval(tick, 100);
     }, 3000);
     return { ok: true };
+  }
+
+  // Pages at the start that are stored already (from before a stop or a reload): begin after them.
+  async function skipSaved(me) {
+    const b = book();
+    if (!b) return;
+    const r = await chrome.runtime.sendMessage({ type: "havePages", id: b.key, height: 0 }).catch(() => null);
+    const have = new Set((r && r.pages) || []);
+    for (const n of have) if (!captured.has("caption" + n)) captured.set("caption" + n, 0);
+    let n = 1;
+    while (have.has(n)) n++;
+    const el = n > 3 && document.querySelector(`.page[data-seq="${n}"]`), t = me.targets[0];
+    if (el) t.scrollTop += el.getBoundingClientRect().top - (t === document.scrollingElement ? 0 : t.getBoundingClientRect().top);
   }
 
   // "Dynamic": keep changing the pace – a few seconds at one speed (between slow
@@ -356,15 +412,24 @@
   }
 
   // The site is showing a "checking your browser" / rate-limit page: don't push on, just wait.
-  const SITE_CHECK = /just a moment|attention required|checking your browser|verify you are human|too many requests|rate limit/i;
+  const HUMAN_CHECK = /just a moment|attention required|checking your browser|verify you are human|security verification/i;
+  const SITE_CHECK = new RegExp(HUMAN_CHECK.source + "|too many requests|rate limit", "i");
   function siteIsChecking() {
-    return SITE_CHECK.test(document.title) ||
-      (document.body && document.body.innerText.length < 3000 && SITE_CHECK.test(document.body.innerText));
+    if (book()) return false;
+    if (SITE_CHECK.test(document.title)) return true;
+    // Such a page is small. (Reading the text of a whole book here would be slow.)
+    if (!document.body || document.getElementsByTagName("*").length > 1500) return false;
+    const text = document.body.innerText;
+    return text.length < 3000 && SITE_CHECK.test(text);
   }
 
   function tick() {
     if (!auto) return;
     const now = Date.now();
+    if (!alive()) { stopAuto("the extension was updated – reload this page (F5) and start again"); return; }
+    // While its tab is behind another one, a page loads no pictures: scrolling on would skip them.
+    if (document.hidden) { auto.stuckSince = now; auto.wasHidden = true; if (auto.holdPage != null) auto.holdSince = now; if (auto.badge) auto.badge.textContent = "⏸ Paused while this tab is behind another one"; return; }
+    if (auto.wasHidden) { auto.wasHidden = false; setBadgeText(); }
     if (now - (auto.lastCheck || 0) > 2000) {
       auto.lastCheck = now;
       const waiting = siteIsChecking();
@@ -421,14 +486,16 @@
     const t = auto.targets[auto.i];
     const root = t === document.scrollingElement || t === document.documentElement || t === document.body;
     const box = root ? { top: 0, bottom: innerHeight } : t.getBoundingClientRect();
-    const out = [];
-    for (const el of document.querySelectorAll('[aria-labelledby^="caption"]')) {
-      const m = el.getAttribute("aria-labelledby").match(/^caption(\d+)$/);
-      if (!m) continue;
+    const out = new Set();
+    // HathiTrust adds a page's <img> only when it starts loading it, so look at the page's frame instead.
+    const frames = book() ? document.querySelectorAll(".page[data-seq]") : document.querySelectorAll('[aria-labelledby^="caption"]');
+    for (const el of frames) {
+      const n = book() ? +el.dataset.seq : +(el.getAttribute("aria-labelledby").match(/^caption(\d+)$/) || [])[1];
+      if (!n) continue;
       const r = el.getBoundingClientRect();
-      if (r.height && r.bottom > box.top + 5 && r.top < box.bottom - 5) out.push(+m[1]);
+      if (r.height && r.bottom > box.top + 5 && r.top < box.bottom - 5) out.add(n);
     }
-    return out;
+    return [...out];
   }
   function pageHold(now) {
     const vis = visiblePages();
@@ -442,6 +509,12 @@
       auto.holdPage = null; return false;
     }
     if (auto.holdPage !== waitFor) { auto.holdPage = waitFor; auto.holdSince = now; auto.forcedAt = 0; }
+    // HathiTrust's reader can't load a page again after it failed once. When nothing loads any
+    // more, let the crawl open the book again (after a pause); it goes on from this page.
+    if (book() && auto.kind === "batch" && auto.inRow >= 5 && !auto.asked) {
+      auto.asked = true;
+      chrome.runtime.sendMessage({ type: "needCheck", kind: "stuck" }).catch(() => {});
+    }
     // The page is on screen and looks loaded, but wasn't saved (its capture was
     // missed or failed): save it straight from the page now instead of waiting.
     const shownImg = loadedImg(waitFor);
@@ -455,6 +528,7 @@
     if (!limiting && now - auto.holdSince > PAGE_WAIT) {
       auto.skipped.add(waitFor); auto.inRow++;
       auto.holdPage = null;
+      setBadgeText();
       return pageHold(now);
     }
     if (auto.badge) {
@@ -494,9 +568,37 @@
     if (!msg) return;
     if (msg.type === "state") setEnabled(msg.enabled);
     if (window !== window.top) return;
-    if (msg.type === "autoscroll") sendResponse(msg.on ? startAuto(msg.speed, msg.name, msg.finish) : (stopAuto("Stopped"), { ok: true }));
-    else if (msg.type === "pageCount") sendResponse({ total: htTotal(), checking: siteIsChecking() });
-    else if (msg.type === "autoscrollState") sendResponse({ running: !!auto, speed: auto ? auto.speedName : "" });
+    if (msg.type === "autoscroll") {
+      if (!msg.on) {
+        if (msg.byYou && book()) ICReader.stopByYou();
+        if (msg.byYou) stopByYou();
+        if (book()) ICReader.stop();
+        stopAuto("Stopped");
+        sendResponse({ ok: true });
+        return;
+      }
+      if (siteIsChecking()) {
+        if (HUMAN_CHECK.test(document.title + " " + (document.body ? document.body.innerText : ""))) sendResponse({ ok: false, checking: true, error: "The site is checking your browser. Pass the check first." });
+        else sendResponse({ ok: false, limited: true, error: "The site says: too many requests. Try again later." });
+        return;
+      }
+      // HathiTrust books are saved page by page (reader.js), unless you chose scrolling.
+      chrome.storage.local.get({ way: "pages", autoFinish: false }).then(async (st) => {
+        const b = book(), byPage = st.way !== "scroll" || msg.only;
+        if (b && !b.open) sendResponse({ ok: false, noAccess: true, error: "HathiTrust doesn't show this book's pages to you (search only)" });
+        else if (!b && byPage && msg.reader) sendResponse({ ok: false, error: "the number of pages could not be read" });   // never save a book without knowing when it's complete
+        else if (b && byPage) {
+          stopAuto();
+          sendResponse(await ICReader.start({ kind: msg.kind, speed: msg.speed, name: msg.name, only: msg.only, finish: msg.finish || st.autoFinish }));
+        } else sendResponse(startAuto(msg.speed, msg.name, msg.finish, msg.kind));
+      }).catch((e) => sendResponse({ ok: false, error: e.message }));
+      return true;
+    }
+    if (msg.type === "pageCount") sendResponse({ total: htTotal(), checking: siteIsChecking() });
+    else if (msg.type === "autoscrollState") {
+      const b = book();
+      sendResponse({ running: !!auto, speed: auto ? auto.speedName : "", ...(b ? ICReader.state() || {} : {}), book: b ? b.total : 0 });
+    }
   });
 
   chrome.storage.local.get({ enabled: false }).then((s) => setEnabled(s.enabled));
