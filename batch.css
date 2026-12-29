@@ -63,3 +63,9 @@ li .pg { color: var(--muted); }
 #fileMenu .fm-st.good { color: #16a34a; } #fileMenu .fm-st.bad { color: #dc2626; }
 #repairBox { display: none; }
 li.filling .st { color: var(--blue); }
+.clean { display: none; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 6px 0 10px; font-size: 12.5px; }
+.clean.show { display: block; }
+.clean ul { margin: 6px 0; padding-left: 18px; max-height: 300px; overflow: auto; }
+.clean li { padding: 3px 0; }
+.clean .keep { color: #16a34a; } .clean .del { color: #dc2626; text-decoration: line-through; } .clean .fix { color: #b45309; }
+.clean .btnrow { margin-top: 8px; }

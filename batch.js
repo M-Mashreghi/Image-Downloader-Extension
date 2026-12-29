@@ -443,6 +443,7 @@ async function showFolder() {
   const { folderInfo: f } = await chrome.storage.local.get({ folderInfo: null });
   const handle = await UIDB.get("dir").catch(() => null);
   $("folderAgain").hidden = !handle; $("folderForget").hidden = !f;
+  $("cleanGo").hidden = !f || !Object.values(folderHave).some((l) => l.length > 1 || l.some((e) => zipState(keyOfList(l), e).bad));
   const el = $("folderStatus");
   if (!f) { el.textContent = ""; el.title = ""; return; }
   el.textContent = `📁 “${f.folder}”: ${f.files} ZIP files – ${f.books} books in the list already have a ZIP` +
@@ -542,12 +543,12 @@ async function dirFor(path, write) {
   for (const part of path.split("/").slice(0, -1)) d = await d.getDirectoryHandle(part);
   return d;
 }
-async function startRepair(key, path, missing) {
+async function startRepair(key, path, missing, queued) {
   const book = bookFor(key);
   if (!book) { toast("Can't find this book's link."); return; }
   try { await dirFor(path, true); } catch (e) { $("repairText").textContent = "Repair: " + e.message; return; }
   const r = await chrome.runtime.sendMessage({ type: "repairStart", key, path, missing, url: book.url, name: book.name,
-    expected: typeof pageCounts[key] === "number" ? pageCounts[key] : 0 });
+    expected: typeof pageCounts[key] === "number" ? pageCounts[key] : 0, queued: !!queued });
   if (r && r.error) $("repairText").textContent = r.error;
 }
 let building = false;
@@ -561,6 +562,12 @@ function renderRepair(f) {
   if (f.built) { $("repairText").textContent = f.built; return; }
   $("repairText").textContent = `🛠 “${name}”: ${f.status}`;
   if (f.done && f.stillMissing && f.stillMissing.length < f.missing.length) { $("repairBuild").hidden = false; buildRepaired(f, false); }
+  else if (f.done && f.queued) {
+    chrome.storage.local.get({ repairQueue: [] }).then(({ repairQueue }) => {
+      if (repairQueue.length) $("repairText").textContent += ` No page loaded, so the other ${repairQueue.length} repair${repairQueue.length > 1 ? "s were" : " was"} stopped (the site may be refusing). Use 🧹 again later.`;
+      chrome.storage.local.set({ repairQueue: [] });
+    });
+  }
 }
 function sniffExt(b) {
   if (b[0] === 0xff && b[1] === 0xd8) return "jpg";
@@ -618,9 +625,16 @@ async function buildRepaired(f, clicked) {
     folderHave[f.key] = list;
     await chrome.storage.local.set({ folderHave });
     const st = zipState(f.key, res);
-    f.built = `🛠 Saved “${outName}” next to the old file (kept): ${st.text}` + (st.all && st.all.length ? ` – still missing ${st.all.slice(0, 15).join(", ")}${st.all.length > 15 ? ", …" : ""}` : "") + ".";
+    let removedOld = "";
+    if (f.queued && st.good) {
+      try { await dir.removeEntry(name); removedOld = " The old incomplete copy was deleted.";
+        folderHave[f.key] = folderHave[f.key].filter((e) => fEntry(e).p !== f.path); await chrome.storage.local.set({ folderHave });
+      } catch {}
+    }
+    f.built = `🛠 Saved “${outName}”${removedOld ? "" : " next to the old file (kept)"}: ${st.text}` + (st.all && st.all.length ? ` – still missing ${st.all.slice(0, 15).join(", ")}${st.all.length > 15 ? ", …" : ""}` : "") + "." + removedOld;
     await chrome.storage.local.set({ fill: f });
     await chrome.runtime.sendMessage({ type: "clear" });
+    if (f.queued) setTimeout(nextRepair, 2000);
   } catch (e) {
     $("repairText").textContent = "🛠 Could not build the repaired ZIP: " + e.message;
     $("repairBuild").hidden = false;
@@ -630,3 +644,88 @@ $("repairBuild").addEventListener("click", async () => { const { fill } = await 
 $("repairStop").addEventListener("click", () => chrome.runtime.sendMessage({ type: "repairStop" }));
 chrome.storage.onChanged.addListener((ch) => { if (ch.fill) renderRepair(ch.fill.newValue); });
 chrome.storage.local.get({ fill: null }).then((st) => renderRepair(st.fill));
+
+// ---- Keep the best copy of each book, delete the others, repair the kept one ----
+const keyOfList = (l) => Object.keys(folderHave).find((k) => folderHave[k] === l);
+function copyScore(key, e) {
+  e = fEntry(e);
+  const st = zipState(key, e);
+  const exp = typeof pageCounts[key] === "number" ? pageCounts[key] : 0;
+  const got = st.all ? (exp || e.max || 0) - st.all.length : (e.n || 0);
+  // More real pages first, then fewer duplicates/extras, then a repaired file, then the shorter (original) name.
+  return [st.good ? 1 : 0, got, -(e.dup || 0), /\(repaired\)/i.test(e.p) ? 1 : 0, -baseName(e.p).length];
+}
+const better = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
+function cleanPlan() {
+  const plan = [];
+  for (const [key, list0] of Object.entries(folderHave)) {
+    const list = list0.map(fEntry).filter((e) => !e.err);
+    if (!list.length) continue;
+    let best = list[0];
+    for (const e of list.slice(1)) if (better(copyScore(key, e), copyScore(key, best))) best = e;
+    const del = list.filter((e) => e !== best);
+    const st = zipState(key, best);
+    const fix = st.bad && st.all && st.all.length ? st.all : null;
+    if (del.length || fix) plan.push({ key, keep: best, keepText: st.text, del, fix });
+  }
+  return plan;
+}
+const bookName = (key) => (bookFor(key) || {}).name || key;
+function showClean() {
+  const plan = cleanPlan(), box = $("cleanBox");
+  box.innerHTML = "";
+  if (!plan.length) { box.textContent = "Nothing to do: every book has one copy and none needs repair."; box.classList.add("show"); return; }
+  const nDel = plan.reduce((a, p) => a + p.del.length, 0), nFix = plan.filter((p) => p.fix).length;
+  const h = document.createElement("b");
+  h.textContent = `${plan.length} books: ${nDel} extra cop${nDel === 1 ? "y" : "ies"} will be deleted, ${nFix} kept cop${nFix === 1 ? "y needs" : "ies need"} repair. Please check the list:`;
+  const ul = document.createElement("ul");
+  for (const p of plan) {
+    const li = document.createElement("li");
+    const t = document.createElement("div"); t.textContent = bookName(p.key);
+    const k = document.createElement("div"); k.className = "keep"; k.textContent = `✓ keep: ${baseName(p.keep.p)} – ${p.keepText}`;
+    li.append(t, k);
+    for (const d of p.del) { const x = document.createElement("div"); x.className = "del"; x.textContent = `🗑 ${baseName(d.p)} – ${zipState(p.key, d).text}`; li.append(x); }
+    if (p.fix) { const f = document.createElement("div"); f.className = "fix"; f.textContent = `🛠 then repair the kept copy (${p.fix.length} missing page${p.fix.length > 1 ? "s" : ""}); when the repaired file is complete, the old copy is deleted too`; li.append(f); }
+    ul.append(li);
+  }
+  const row = document.createElement("div"); row.className = "btnrow";
+  const go = document.createElement("button"); go.className = "primary"; go.id = "cleanConfirm";
+  go.textContent = nDel ? `Delete ${nDel} file${nDel > 1 ? "s" : ""}` + (nFix ? ` and repair ${nFix}` : "") : `Repair ${nFix}`;
+  const no = document.createElement("button"); no.textContent = "Cancel";
+  no.addEventListener("click", () => box.classList.remove("show"));
+  go.addEventListener("click", () => runClean(plan));
+  const warn = document.createElement("p"); warn.className = "muted"; warn.textContent = "Deleted files are removed from the folder for good (not moved to the Recycle Bin).";
+  row.append(go, no);
+  box.append(h, ul, warn, row);
+  box.classList.add("show");
+}
+async function removeFile(path) {
+  const dir = await dirFor(path, true);
+  await dir.removeEntry(baseName(path));
+}
+async function runClean(plan) {
+  const box = $("cleanBox");
+  let deleted = 0; const errors = [];
+  try { await dirFor(plan[0].keep.p, true); } catch (e) { box.textContent = "Could not get permission: " + e.message; return; }
+  for (const p of plan) {
+    for (const d of p.del) {
+      try { await removeFile(d.p); deleted++; } catch (e) { errors.push(baseName(d.p) + ": " + e.message); continue; }
+      folderHave[p.key] = folderHave[p.key].filter((e) => fEntry(e).p !== d.p);
+    }
+  }
+  await chrome.storage.local.set({ folderHave });
+  const queue = plan.filter((p) => p.fix).map((p) => ({ key: p.key, path: p.keep.p, missing: p.fix }));
+  await chrome.storage.local.set({ repairQueue: queue });
+  box.textContent = `🧹 Deleted ${deleted} file${deleted === 1 ? "" : "s"}.` + (errors.length ? ` Could not delete: ${errors.join("; ")}.` : "") +
+    (queue.length ? ` Repairing ${queue.length} book${queue.length > 1 ? "s" : ""} one after another – keep this page open.` : "");
+  if (queue.length) nextRepair();
+}
+async function nextRepair() {
+  const { repairQueue: q } = await chrome.storage.local.get({ repairQueue: [] });
+  if (!q.length) return;
+  const job = q.shift();
+  await chrome.storage.local.set({ repairQueue: q });
+  await chrome.runtime.sendMessage({ type: "repairClear" });
+  await startRepair(job.key, job.path, job.missing, true);
+}
+$("cleanGo").addEventListener("click", showClean);

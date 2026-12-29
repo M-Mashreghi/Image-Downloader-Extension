@@ -185,7 +185,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if ((b && b.running) || (sc && sc.running) || (f && f.running)) { sendResponse({ error: "Pause the crawl / deep search / other repair first." }); break; }
         const { batchSettings } = await chrome.storage.local.get({ batchSettings: null });
         const wait = Math.min(15, Math.max(5, batchSettings ? +batchSettings.wait || 6 : 6));
-        await fillStart({ mode: "repair", url: msg.url, missing: msg.missing, key: msg.key, name: msg.name, path: msg.path, expected: msg.expected, wait, tabId: f && f.tabId });
+        await fillStart({ mode: "repair", url: msg.url, missing: msg.missing, key: msg.key, name: msg.name, path: msg.path, expected: msg.expected, queued: !!msg.queued, wait, tabId: f && f.tabId });
         sendResponse({ ok: true });
         break;
       }
