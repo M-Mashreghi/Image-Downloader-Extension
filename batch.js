@@ -391,9 +391,22 @@ function toRanges(nums) {
 }
 function fromRanges(r) { const s = new Set(); for (const [a, b] of r || []) for (let i = a; i <= b; i++) s.add(i); return s; }
 // Highest captionN in the ZIP, how many distinct pages, and gaps below the highest.
-async function zipPages(path) {
+async function zipPages(path, readSources) {
   try {
-    const names = await zipNames(await zipHandles.get(path).getFile());
+    const file = await zipHandles.get(path).getFile();
+    const ents = await zipEntries(file);
+    const names = ents.map((e) => e.name);
+    let srcId = "", srcUrl = "";
+    const se = readSources && ents.find((e) => /(^|\/)_sources\.txt$/i.test(e.name));
+    if (se) {
+      const txt = new TextDecoder().decode(await entryBytes(file, se)).slice(0, 200000);
+      // The most common book id among the page links (…pt?id=nyp.334330…&seq=…).
+      const count = {};
+      for (const m of txt.matchAll(/[?&;]id=([A-Za-z0-9.$:_\/-]+)/g)) count[m[1]] = (count[m[1]] || 0) + 1;
+      srcId = Object.keys(count).sort((a, b) => count[b] - count[a])[0] || "";
+      const um = srcId && txt.match(new RegExp("https?://\\S*[?&;]id=" + srcId.replace(/[.$]/g, "\\$&") + "\\S*"));
+      srcUrl = um ? um[0] : "";
+    }
     const nums = new Set();
     let images = 0;
     for (const n of names) { const k = pageOf(n); if (k) { nums.add(k); images++; } }
@@ -401,7 +414,7 @@ async function zipPages(path) {
     let miss = 0;
     for (let i = 1; i <= max; i++) if (!nums.has(i)) { miss++; if (missList.length < 10) missList.push(i); }
     // images > distinct pages means the same page is in the ZIP more than once.
-    return { p: path, max, n: nums.size, miss, missList, r: toRanges(nums), dup: images - nums.size };
+    return { p: path, max, n: nums.size, miss, missList, r: toRanges(nums), dup: images - nums.size, srcId, srcUrl };
   } catch (e) { return { p: path, err: e.message }; }
 }
 async function listZips(dir, depth = 0, out = [], prefix = "") {
@@ -425,9 +438,20 @@ async function checkFolder(dir) {
     }
     have[key] = out;
   }
+  // Files whose name doesn't say which book: look inside. Every ZIP made by this
+  // extension has _sources.txt with the page links, which contain the book's id.
+  const unknown = [];
+  for (const [i, p] of unmatched.entries()) {
+    $("folderStatus").textContent = `Looking inside files with unknown names… ${i + 1} of ${unmatched.length}`;
+    const z = await zipPages(p, true);
+    const key = z.srcId ? keyForId(z.srcId) : null;
+    if (key) { z.via = "sources"; (have[key] ||= []).push(z); }
+    else unknown.push(z);
+  }
   folderHave = have;
   const twice = Object.values(have).filter((a) => a.length > 1).length;
-  const info = { folder: dir.name, files: files.length, books: Object.keys(have).length, twice, unmatched: unmatched.slice(0, 200), unmatchedCount: unmatched.length, at: Date.now() };
+  const info = { folder: dir.name, files: files.length, books: Object.keys(have).length, twice, unmatched: unknown.map((z) => z.p).slice(0, 200), unmatchedCount: unknown.length,
+    unknown: unknown.slice(0, 200).map(({ p, max, n, srcId, srcUrl, err }) => ({ p, max, n, srcId, srcUrl, err })), at: Date.now() };
   await chrome.storage.local.set({ folderHave, folderInfo: info });
   showFolder();
 }
@@ -449,8 +473,9 @@ async function showFolder() {
   el.textContent = `📁 “${f.folder}”: ${f.files} ZIP files – ${f.books} books in the list already have a ZIP` +
     (f.twice ? `, ${f.twice} of them more than once` : "") +
     pageSummary() +
-    (f.unmatchedCount ? `. ${f.unmatchedCount} files did not match any book (for example files with random names) – hover here to see them.` : ".");
+    (f.unmatchedCount ? `. ${f.unmatchedCount} files could not be matched to a book – see the list below.` : ".");
   el.title = f.unmatched.join("\n");
+  renderUnknown();
 }
 $("folderPick").addEventListener("click", async () => {
   if (!window.showDirectoryPicker) { $("folderStatus").textContent = "This browser can't open folders here – use Chrome or Edge."; return; }
@@ -729,3 +754,107 @@ async function nextRepair() {
   await startRepair(job.key, job.path, job.missing, true);
 }
 $("cleanGo").addEventListener("click", showClean);
+
+// ---- Files with random names: find which book they are ----
+async function entryBytes(file, e) {
+  const h = new DataView(await file.slice(e.off, e.off + 30).arrayBuffer());
+  const start = e.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+  const raw = file.slice(start, start + e.csize);
+  if (e.method === 0) return new Uint8Array(await raw.arrayBuffer());
+  if (e.method === 8) return new Uint8Array(await new Response(raw.stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+  throw new Error("unsupported compression");
+}
+function keyForId(id) {
+  const low = id.toLowerCase();
+  if (src() === "moodys") { const r = MOODYS_ROWS.find((x) => x[3].toLowerCase() === low); return r ? r[3] : null; }
+  const it = chosenItems().find((x) => x.url.toLowerCase().includes("id=" + low));
+  return it ? it.key : null;
+}
+function allBooks() {
+  return src() === "moodys" ? MOODYS_ROWS.map((r) => ({ key: r[3], name: nameOf(r) })) : chosenItems().map((it) => ({ key: it.key, name: it.name || it.url }));
+}
+async function renderUnknown() {
+  const box = $("unknownBox");
+  const { folderInfo: f } = await chrome.storage.local.get({ folderInfo: null });
+  const ids = Object.entries(folderHave).flatMap(([k, l]) => l.map(fEntry).filter((e) => e.via === "sources").map((e) => ({ k, e })));
+  const found = ids.filter(({ k, e }) => norm(baseName(e.p)) !== norm((allBooks().find((b) => b.key === k) || {}).name || ""));
+  const unknown = (f && f.unknown) || [];
+  box.innerHTML = "";
+  if (!found.length && !unknown.length) { box.classList.remove("show"); return; }
+  box.classList.add("show");
+  const h = document.createElement("b"); h.textContent = "Files with names that don't say which book:"; box.append(h);
+  const ul = document.createElement("ul"); box.append(ul);
+  const books = allBooks();
+  for (const { k, e } of found) {
+    const b = books.find((x) => x.key === k);
+    const li = document.createElement("li");
+    li.innerHTML = "";
+    const t = document.createElement("div"); t.textContent = baseName(e.p);
+    const w = document.createElement("div"); w.className = "keep";
+    w.textContent = `✓ This is “${b ? b.name : k}” – the page links saved inside the ZIP (_sources.txt) show the book id ${e.srcId}. ${zipState(k, e).text}`;
+    const row = document.createElement("div"); row.className = "btnrow";
+    const rn = document.createElement("button"); rn.className = "small2"; rn.textContent = "Rename the file to the book's name";
+    rn.addEventListener("click", () => renameZip(e.p, b ? b.name : k));
+    row.append(rn); li.append(t, w, row); ul.append(li);
+  }
+  for (const z of unknown) {
+    const li = document.createElement("li");
+    const t = document.createElement("div"); t.textContent = baseName(z.p);
+    const w = document.createElement("div"); w.className = "muted";
+    const cands = z.max ? books.filter((b) => pageCounts[b.key] === z.max) : [];
+    w.textContent = z.err ? "Could not read this ZIP (" + z.err + ")." :
+      (z.max ? `Last page ${z.max} (${z.n} pages). ` : "No numbered pages inside. ") +
+      (z.srcId ? `Book id inside: ${z.srcId} (not in this list). ` : "No book id inside. ") +
+      (cands.length ? `Books with ${z.max} pages (only a hint – check the pictures): ` : (z.max ? "No book in the list has exactly this page count (Deep search fills in page counts). " : ""));
+    const sel = document.createElement("select"); sel.className = "pickbook";
+    const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "— choose the book —"; sel.append(o0);
+    for (const b of cands) { const o = document.createElement("option"); o.value = b.key; o.textContent = "★ " + b.name; sel.append(o); }
+    for (const b of books) if (!cands.includes(b)) { const o = document.createElement("option"); o.value = b.key; o.textContent = b.name; sel.append(o); }
+    const row = document.createElement("div"); row.className = "btnrow";
+    const pv = document.createElement("button"); pv.className = "small2"; pv.textContent = "👁 Show the first pages";
+    const pics = document.createElement("div"); pics.className = "pics";
+    pv.addEventListener("click", () => previewZip(z.p, pics));
+    const rn = document.createElement("button"); rn.className = "small2"; rn.textContent = "Rename to the chosen book";
+    rn.addEventListener("click", () => { const b = books.find((x) => x.key === sel.value); if (!b) { toast("Choose the book first."); return; } renameZip(z.p, b.name); });
+    row.append(pv, sel, rn);
+    li.append(t, w, row, pics); ul.append(li);
+  }
+}
+async function previewZip(path, box) {
+  box.textContent = "Loading…";
+  try {
+    if (!zipHandles.has(path)) { const d = await dirFor(path, false); zipHandles.set(path, await d.getFileHandle(baseName(path))); }
+    const file = await zipHandles.get(path).getFile();
+    const ents = (await zipEntries(file)).filter((e) => /\.(jpe?g|png|gif|webp|avif|bmp)$/i.test(e.name))
+      .sort((a, b) => (pageOf(a.name) || 1e9) - (pageOf(b.name) || 1e9)).slice(0, 4);
+    box.textContent = "";
+    for (const e of ents) {
+      const fig = document.createElement("figure");
+      const img = document.createElement("img"); img.src = URL.createObjectURL(new Blob([await entryBytes(file, e)]));
+      img.addEventListener("click", () => window.open(img.src));
+      const cap = document.createElement("figcaption"); cap.textContent = e.name;
+      fig.append(img, cap); box.append(fig);
+    }
+    if (!ents.length) box.textContent = "No pictures inside.";
+  } catch (e) { box.textContent = "Could not read: " + e.message; }
+}
+async function renameZip(path, bookName) {
+  try {
+    const dir = await dirFor(path, true);
+    const base = bookName.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 150);
+    // Never overwrite: add (2), (3)… if the name is taken.
+    let name = base + ".zip";
+    const exists = async (n) => { try { await dir.getFileHandle(n); return true; } catch { return false; } };
+    for (let k = 2; await exists(name); k++) name = `${base} (${k}).zip`;
+    const fh = await dir.getFileHandle(baseName(path));
+    if (fh.move) await fh.move(name);
+    else {
+      const out = await dir.getFileHandle(name, { create: true });
+      const w = await out.createWritable(); await w.write(await fh.getFile()); await w.close();
+      await dir.removeEntry(baseName(path));
+    }
+    toast("Renamed to " + name);
+    const root = await UIDB.get("dir");
+    await checkFolder(root);
+  } catch (e) { toast("Could not rename: " + e.message); }
+}
