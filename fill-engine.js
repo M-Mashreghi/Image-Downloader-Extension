@@ -13,9 +13,9 @@ async function putFill(f) {
   await chrome.storage.local.set({ fill: f });
 }
 
-function collectedPages() {
+function collectedPages(tab) {
   const have = new Set();
-  for (const i of images) { const m = (i.name || "").match(/^caption(\d+)$/); if (m) have.add(+m[1]); }
+  for (const i of tabImages(tab)) { const m = (i.name || "").match(/^caption(\d+)$/); if (m) have.add(+m[1]); }
   return have;
 }
 
@@ -31,16 +31,17 @@ function seqUrl(url, n) {
 async function fillStart(opts) {
   const f = { ...opts, running: true, done: false, tried: [], fails: 0, note: "", cur: null };
   if (f.mode === "repair") {
-    await prepareCollector();
+    // Reuse the repair tab if it's still open; its collection starts empty.
     let tab = f.tabId != null ? await chrome.tabs.get(f.tabId).catch(() => null) : null;
     if (!tab) f.tabId = (await chrome.tabs.create({ url: "about:blank", active: true })).id;
+    await prepareCollector(f.tabId);
   }
   await putFill(f);
   await fillNext(f);
 }
 
 async function fillNext(f) {
-  const have = collectedPages();
+  const have = collectedPages(f.tabId);
   const left = f.missing.filter((n) => !have.has(n));
   const n = left.find((x) => !f.tried.includes(x));
   // Several pages in a row would not load: the site is probably refusing. Stop.
@@ -72,7 +73,7 @@ async function fillCheck(tabId) {
     return;
   }
   f.note = "";
-  if (!collectedPages().has(f.cur)) {
+  if (!collectedPages(tabId).has(f.cur)) {
     // Give the page a little more time once, then count it as a failure.
     if ((f.waits || 0) < 1) { f.waits = 1; await putFill(f); fillTimers.set(tabId, setTimeout(() => fillCheck(tabId), 5000)); return; }
     f.fails++;
@@ -102,8 +103,10 @@ async function fillStop() {
   if (f && f.running) { f.running = false; f.done = true; f.status = "Stopped."; f.stillMissing = f.missing; await putFill(f); }
 }
 
-// Missing pages the repair loaded, for the Batch page to add to the ZIP.
-function fillImages(pages) {
+// Missing pages the repair loaded (from the repair tab only), for the Batch page to add to the ZIP.
+async function fillImagesFor(pages) {
+  const f = await getFill();
+  if (!f || f.tabId == null) return { images: [] };
   const want = new Set(pages);
-  return images.filter((i) => { const m = (i.name || "").match(/^caption(\d+)$/); return m && want.has(+m[1]); });
+  return { tabId: f.tabId, images: tabImages(f.tabId).filter((i) => { const m = (i.name || "").match(/^caption(\d+)$/); return m && want.has(+m[1]); }) };
 }

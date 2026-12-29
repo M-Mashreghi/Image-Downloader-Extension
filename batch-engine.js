@@ -12,18 +12,17 @@ async function setItem(b, patch) {
   await putBatch(b);
 }
 
-async function prepareCollector() {
-  // Fresh, empty collection for each book; collect from every site.
+async function prepareCollector(tab) {
+  // Collecting on, from every site; the crawl tab starts with an empty collection.
   enabled = true; siteOnly = "";
-  images = []; seen = new Set();
-  await chrome.storage.local.set({ enabled, siteOnly, images, zipName: "" });
-  await DB.clear().catch(() => {});
+  await chrome.storage.local.set({ enabled, siteOnly, zipName: "" });
+  if (tab != null) await clearTab(tab);
   updateBadge();
   broadcastState();
 }
 
 async function openCurrent(b) {
-  await prepareCollector();
+  await prepareCollector(b.tabId);
   const it = b.items[b.idx];
   it.status = "loading"; it.startedAt = Date.now(); it.tries = 0; delete it.error;
   let tab = null;
@@ -34,6 +33,7 @@ async function openCurrent(b) {
     // A new tab in the current window (not a new window).
     const t = await chrome.tabs.create({ url: it.url, active: true });
     b.tabId = t.id;
+    onlyTabId = t.id;
   }
   await putBatch(b);
 }
@@ -117,7 +117,7 @@ async function startScroll(tabId) {
 async function batchSave(tabId, msg) {
   const b = await getBatch();
   const it = b.items[b.idx];
-  const chk = pageCheck(msg.expected);
+  const chk = pageCheck(msg.expected, tabId);
   // A few pages were skipped while scrolling: go back for them before saving.
   // (Not when most of the book is missing – then the site is probably refusing.)
   if (chk.incomplete && !msg.filled && chk.all.length <= Math.max(60, chk.expected * 0.25)) {
@@ -141,7 +141,7 @@ async function batchSave(tabId, msg) {
   delete it.error;
   await setItem(b, { status: "saving" });
   const { skipSmall } = await chrome.storage.local.get({ skipSmall: false });
-  const q = new URLSearchParams({ skipSmall: skipSmall ? "1" : "0", auto: "1", batch: "1",
+  const q = new URLSearchParams({ skipSmall: skipSmall ? "1" : "0", auto: "1", batch: "1", tab: String(tabId),
     title: msg.title || "", name: it.name || "" });
   chrome.tabs.create({ url: chrome.runtime.getURL("download.html?" + q), active: false });
   return { ok: true };

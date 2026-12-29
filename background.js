@@ -11,7 +11,7 @@ const ICON = (state) => ({
 
 let enabled = false;
 let siteOnly = "";        // hostname, or "" for every site
-let images = [];          // [{ url, page, name?, stored? }]
+let images = [];          // [{ tab, url, page, name?, stored? }] – every tab has its own collection
 let seen = new Set();
 let ready = load();
 let saveTimer = null;
@@ -24,7 +24,8 @@ async function load() {
   onlyTabId = bs.batch && bs.batch.running ? bs.batch.tabId : null;
   siteOnly = s.siteOnly;
   images = s.images;
-  seen = new Set(images.map((i) => i.url));
+  images = images.filter((i) => i.tab != null);
+  seen = new Set(images.map((i) => i.tab + "|" + i.url));
   updateBadge();
 }
 
@@ -36,13 +37,45 @@ function scheduleSave() {
   }, 300);
 }
 
-function updateBadge() {
+const tabImages = (tab) => images.filter((i) => i.tab === tab);
+const tabCount = (tab) => { let n = 0; for (const i of images) if (i.tab === tab) n++; return n; };
+// The badge shows the count of the tab you are looking at (each tab has its own).
+function updateBadge(tab) {
   chrome.action.setIcon({ path: ICON(enabled ? "on" : "off") });
-  const where = siteOnly ? ` from ${siteOnly}` : "";
-  chrome.action.setTitle({ title: `Image Collector (${enabled ? "ON" : "OFF"}) - ${images.length} images${where}` });
   chrome.action.setBadgeBackgroundColor({ color: enabled ? "#2563eb" : "#6b7280" });
-  chrome.action.setBadgeText({ text: images.length ? String(images.length > 9999 ? "9999+" : images.length) : "" });
+  const tabs = tab != null ? [tab] : [...new Set(images.map((i) => i.tab))];
+  const one = (t) => {
+    const n = tabCount(t);
+    chrome.action.setBadgeText({ tabId: t, text: n ? String(n > 9999 ? "9999+" : n) : "" }).catch(() => {});
+    chrome.action.setTitle({ tabId: t, title: `Image Collector (${enabled ? "ON" : "OFF"}) - ${n} images in this tab` + (siteOnly ? ` from ${siteOnly}` : "") }).catch(() => {});
+  };
+  if (tab == null) chrome.tabs.query({}).then((all) => all.forEach((t) => one(t.id))).catch(() => {});
+  else tabs.forEach(one);
 }
+
+// Empty one tab's collection (and the saved bytes no other tab uses).
+async function clearTab(tab) {
+  const gone = images.filter((i) => i.tab === tab);
+  if (!gone.length) return;
+  images = images.filter((i) => i.tab !== tab);
+  seen = new Set(images.map((i) => i.tab + "|" + i.url));
+  const keep = new Set(images.map((i) => i.stored).filter(Boolean));
+  for (const g of gone) if (g.stored && !keep.has(g.stored)) await DB.del(g.stored).catch(() => {});
+  await chrome.storage.local.set({ images });
+  updateBadge(tab);
+}
+
+// A tab opening a different book (another ?id=… in the link) starts with an empty collection.
+const tabBook = new Map();
+const bookId = (u) => { try { return new URL(u).searchParams.get("id") || ""; } catch { return ""; } };
+chrome.tabs.onUpdated.addListener(async (tabId, info) => {
+  if (!info.url) return;
+  await ready;
+  const id = bookId(info.url), prev = tabBook.get(tabId);
+  if (id) { if (prev && prev !== id) await clearTab(tabId); tabBook.set(tabId, id); }
+});
+chrome.tabs.onRemoved.addListener(async (tabId) => { await ready; tabBook.delete(tabId); await clearTab(tabId); });
+chrome.tabs.onActivated.addListener(({ tabId }) => updateBadge(tabId));
 
 function hostOf(u) {
   try { return new URL(u).hostname; } catch { return ""; }
@@ -60,10 +93,10 @@ function isImageUrl(url) {
 }
 
 // Compare the pages collected (images named captionN) with the book's page count.
-function pageCheck(expected) {
+function pageCheck(expected, tab) {
   expected = +expected || 0;
   const have = new Set();
-  for (const i of images) { const m = (i.name || "").match(/^caption(\d+)$/); if (m) have.add(+m[1]); }
+  for (const i of tabImages(tab)) { const m = (i.name || "").match(/^caption(\d+)$/); if (m) have.add(+m[1]); }
   const got = expected ? [...have].filter((n) => n >= 1 && n <= expected).length : have.size;
   const missing = [];
   const all = [];
@@ -74,41 +107,41 @@ function pageCheck(expected) {
 function tabAllowed(tabId) { return tabId !== scanTabId && (onlyTabId == null || tabId === onlyTabId); }
 
 function addImages(items, page, tabId) {
-  if (!enabled || !pageAllowed(page) || !tabAllowed(tabId)) return 0;
+  if (!enabled || tabId == null || tabId < 0 || !pageAllowed(page) || !tabAllowed(tabId)) return 0;
   let added = 0;
   for (const it of items) {
     const url = (typeof it === "string" ? it : it.url || "").trim();
     const name = typeof it === "string" ? "" : it.name || "";
     if (!isImageUrl(url)) continue;
-    if (seen.has(url)) {
+    if (seen.has(tabId + "|" + url)) {
       // Seen first by the network listener; keep the name the page gave it.
-      if (name) { const ex = images.find((i) => i.url === url); if (ex && !ex.name) { ex.name = name; scheduleSave(); } }
+      if (name) { const ex = images.find((i) => i.tab === tabId && i.url === url); if (ex && !ex.name) { ex.name = name; scheduleSave(); } }
       continue;
     }
-    seen.add(url);
-    images.push(name ? { url, page: page || "", name } : { url, page: page || "" });
+    seen.add(tabId + "|" + url);
+    images.push(name ? { tab: tabId, url, page: page || "", name } : { tab: tabId, url, page: page || "" });
     added++;
   }
-  if (added) { scheduleSave(); updateBadge(); }
+  if (added) { scheduleSave(); updateBadge(tabId); }
   return added;
 }
 
 // A blob: image the page made itself. The content script sends its bytes;
 // we keep them in IndexedDB and de-duplicate by content.
 async function addBlob(msg, page, tabId) {
-  if (!enabled || !pageAllowed(page) || !tabAllowed(tabId)) return 0;
+  if (!enabled || tabId == null || tabId < 0 || !pageAllowed(page) || !tabAllowed(tabId)) return 0;
   const res = await fetch(msg.dataUrl);
   const buf = await res.arrayBuffer();
   const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf))]
     .slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
   // Same picture under a different label (e.g. two blank book pages) is kept as its own file.
   const key = "stored:" + (msg.name ? msg.name + ":" : "") + hash;
-  if (seen.has(key)) return 0;
-  seen.add(key);
+  if (seen.has(tabId + "|" + key)) return 0;
+  seen.add(tabId + "|" + key);
   await DB.put(hash, { type: res.headers.get("content-type") || "", data: buf });
-  images.push({ url: key, page: page || "", name: msg.name || "", stored: hash, source: msg.source || "" });
+  images.push({ tab: tabId, url: key, page: page || "", name: msg.name || "", stored: hash, source: msg.source || "" });
   scheduleSave();
-  updateBadge();
+  updateBadge(tabId);
   return 1;
 }
 
@@ -130,8 +163,8 @@ async function broadcastState() {
   }
 }
 
-function state() {
-  return { enabled, siteOnly, count: images.length };
+function state(tab) {
+  return { enabled, siteOnly, count: tab != null ? tabCount(tab) : images.length };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -146,30 +179,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ added: await addBlob(msg, page, sender.tab ? sender.tab.id : -1).catch(() => 0) });
         break;
       case "getState":
-        sendResponse(state());
+        sendResponse(state(msg.tabId));
         break;
       case "setEnabled":
         enabled = !!msg.enabled;
         await chrome.storage.local.set({ enabled });
         updateBadge();
         broadcastState();
-        sendResponse(state());
+        sendResponse(state(msg.tabId));
         break;
       case "setSiteOnly":
         siteOnly = msg.site || "";
         await chrome.storage.local.set({ siteOnly });
         updateBadge();
         broadcastState();
-        sendResponse(state());
+        sendResponse(state(msg.tabId));
         break;
       case "autoFinish": {
         if (sender.tab && await batchOwns(sender.tab.id)) { sendResponse(await batchSave(sender.tab.id, msg)); break; }
-        const chk = pageCheck(msg.expected);
+        const chk = pageCheck(msg.expected, sender.tab && sender.tab.id);
         if (chk.incomplete) { sendResponse(chk); break; }
         // Auto-scroll reached the end: build + save the ZIP in a background tab,
         // which then closes the page that was scrolled.
         const { skipSmall } = await chrome.storage.local.get({ skipSmall: false });
-        const q = new URLSearchParams({ skipSmall: skipSmall ? "1" : "0", auto: "1",
+        const q = new URLSearchParams({ skipSmall: skipSmall ? "1" : "0", auto: "1", tab: String(sender.tab ? sender.tab.id : ""),
           closeTab: String(sender.tab ? sender.tab.id : ""), title: msg.title || "", name: msg.name || "" });
         chrome.tabs.create({ url: chrome.runtime.getURL("download.html?" + q), active: false });
         sendResponse({ ok: true });
@@ -190,7 +223,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "repairStop": await fillStop(); sendResponse({ ok: true }); break;
-      case "repairImages": sendResponse({ images: fillImages(msg.pages || []) }); break;
+      case "repairImages": sendResponse(await fillImagesFor(msg.pages || [])); break;
       case "repairClear": await putFill(null); sendResponse({ ok: true }); break;
       case "scanStart": sendResponse(await scanStart(msg)); break;
       case "scanResume": await scanResume(); sendResponse({ ok: true }); break;
@@ -200,15 +233,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       case "getImages":
-        sendResponse({ images });
+        sendResponse({ images: msg.tabId != null ? tabImages(+msg.tabId) : [] });
         break;
       case "clear":
-        images = []; seen = new Set();
-        await chrome.storage.local.set({ images, zipName: "" });
-        await DB.clear().catch(() => {});
-        updateBadge();
-        broadcastState(); // lets open pages report their images again
-        sendResponse(state());
+        if (msg.tabId == null) { sendResponse(state()); break; }
+        await clearTab(+msg.tabId);
+        await chrome.storage.local.set({ zipName: "" });
+        // Lets that page report its images again.
+        chrome.tabs.sendMessage(+msg.tabId, { type: "state", enabled }).catch(() => {});
+        sendResponse(state(+msg.tabId));
         break;
       default:
         sendResponse({});
@@ -230,7 +263,8 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   }
 });
 
-chrome.runtime.onStartup.addListener(() => ready);
+// Tab numbers start over when the browser restarts: old collections are dropped.
+chrome.runtime.onStartup.addListener(async () => { await ready; images = []; seen = new Set(); await chrome.storage.local.set({ images }); await DB.clear().catch(() => {}); });
 chrome.runtime.onInstalled.addListener(() => ready);
 
 // ======================= Batch crawl =======================

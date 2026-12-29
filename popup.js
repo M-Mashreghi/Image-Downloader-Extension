@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 let currentHost = "";
+let curTab = null;   // the tab you're looking at: the popup shows and saves only its images
 
 async function activeHost() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -20,25 +21,25 @@ function render(state) {
 }
 
 async function refresh() {
-  render(await chrome.runtime.sendMessage({ type: "getState" }));
+  render(await chrome.runtime.sendMessage({ type: "getState", tabId: curTab }));
 }
 
 $("enabled").addEventListener("change", async (e) => {
-  render(await chrome.runtime.sendMessage({ type: "setEnabled", enabled: e.target.checked }));
+  render(await chrome.runtime.sendMessage({ type: "setEnabled", enabled: e.target.checked, tabId: curTab }));
 });
 
 $("siteOnly").addEventListener("change", async (e) => {
   if (e.target.checked && !currentHost) { e.target.checked = false; $("hint").textContent = "Open a website tab first, then tick this."; return; }
-  render(await chrome.runtime.sendMessage({ type: "setSiteOnly", site: e.target.checked ? currentHost : "" }));
+  render(await chrome.runtime.sendMessage({ type: "setSiteOnly", site: e.target.checked ? currentHost : "", tabId: curTab }));
 });
 
 $("clear").addEventListener("click", async () => {
-  render(await chrome.runtime.sendMessage({ type: "clear" }));
+  render(await chrome.runtime.sendMessage({ type: "clear", tabId: curTab }));
 });
 
 $("download").addEventListener("click", () => {
   const skip = $("skipSmall").checked ? "1" : "0";
-  const q = new URLSearchParams({ skipSmall: skip, name: $("zipName").value.trim(), title: pageTitle });
+  const q = new URLSearchParams({ skipSmall: skip, name: $("zipName").value.trim(), title: pageTitle, tab: String(curTab) });
   chrome.tabs.create({ url: chrome.runtime.getURL("download.html?" + q) });
   window.close();
 });
@@ -47,7 +48,8 @@ chrome.storage.local.get({ skipSmall: false }).then((s) => { $("skipSmall").chec
 $("skipSmall").addEventListener("change", (e) => chrome.storage.local.set({ skipSmall: e.target.checked }));
 
 chrome.storage.onChanged.addListener(refresh);
-activeHost().then((h) => { currentHost = h; refresh(); });
+chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => { curTab = t ? t.id : null; return activeHost(); })
+  .then((h) => { currentHost = h; refresh(); });
 
 // ---- Auto-scroll ----
 let autoRunning = false;
@@ -69,7 +71,7 @@ $("autoBtn").addEventListener("click", async () => {
     const id = await activeTabId();
     if (!autoRunning) {
       // Make sure collecting is on while it scrolls.
-      if (!$("enabled").checked) render(await chrome.runtime.sendMessage({ type: "setEnabled", enabled: true }));
+      if (!$("enabled").checked) render(await chrome.runtime.sendMessage({ type: "setEnabled", enabled: true, tabId: curTab }));
       const r = await chrome.tabs.sendMessage(id, { type: "autoscroll", on: true, speed: $("speed").value, name: $("zipName").value.trim() });
       if (r && r.ok) { renderAuto(true); window.close(); }
       else $("autoHint").textContent = (r && r.error) || "Couldn't scroll this page.";

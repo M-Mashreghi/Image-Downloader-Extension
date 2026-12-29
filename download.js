@@ -5,6 +5,7 @@ const SKIP_SMALL = params.get("skipSmall") === "1";
 const AUTO = params.get("auto") === "1";                 // started by auto-scroll "download & close"
 const BATCH = params.get("batch") === "1";               // part of a batch crawl
 const CLOSE_TAB = parseInt(params.get("closeTab") || "", 10);
+const TAB = parseInt(params.get("tab") || "", 10);           // whose images: each tab has its own
 const cleanName = (v) => (v || "").replace(/\.zip$/i, "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 100);
 // "Book name - Full View | HathiTrust Digital Library" -> "Book name"
 const bookTitle = (t) => (t || "").split(/\s+[|–—]\s+/)[0].replace(/\s*-\s*(Full|Search[- ]?Only|Limited) View\s*$/i, "").replace(/[.\s…]+$/, "");
@@ -84,7 +85,7 @@ function stamp() {
 }
 
 async function run() {
-  const { images } = await chrome.runtime.sendMessage({ type: "getImages" });
+  const { images } = await chrome.runtime.sendMessage({ type: "getImages", tabId: isNaN(TAB) ? null : TAB });
   const total = images.length;
   if (!total) { $("status").textContent = "No images collected yet."; return batchReport(false, "no images were collected"); }
 
@@ -210,7 +211,7 @@ async function autoSave(url, filename, n) {
     return;
   }
   $("status").textContent = `Done! ${n} images saved to ${filename}. Closing…`;
-  await chrome.runtime.sendMessage({ type: "clear" });
+  await chrome.runtime.sendMessage({ type: "clear", tabId: isNaN(TAB) ? null : TAB });
   if (BATCH) return batchReport(true, filename);
   if (CLOSE_TAB) await chrome.tabs.remove(CLOSE_TAB).catch(() => {});
   setTimeout(async () => {

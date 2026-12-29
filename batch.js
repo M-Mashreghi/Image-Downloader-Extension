@@ -58,16 +58,22 @@ function zipState(key, e) {
   if (e.max == null) return { text: "not checked", cls: "unknown" };
   if (!e.max) return { text: "no captionN pages inside", cls: "unknown" };
   const miss = e.miss || 0;
+  // The page links inside say this whole file is another book.
+  if (e.srcId && /^[a-z0-9]+\.[^/]+$/i.test(key || "") && e.srcId.toLowerCase() !== String(key).toLowerCase())
+    return { text: `⚠ this ZIP is another book (${e.srcId})`, cls: "bad", bad: true, wrongBook: true };
+  const foreign = new Set(e.foreign || []);
+  const fx = foreign.size ? ` · ${foreign.size} page${foreign.size > 1 ? "s" : ""} from another book (${[...foreign].slice(0, 5).join(", ")}${foreign.size > 5 ? ", …" : ""})` : "";
+  const uv = e.unverified ? ` · ${e.unverified} page${e.unverified > 1 ? "s" : ""} can't be verified` : "";
   if (exp) {
     // Count only real page numbers 1…pages; report numbers above that separately.
     const have = e.r ? fromRanges(e.r) : null;
     let got, all = [];
-    if (have) { got = 0; for (let i = 1; i <= exp; i++) have.has(i) ? got++ : all.push(i); }
+    if (have) { got = 0; for (let i = 1; i <= exp; i++) have.has(i) && !foreign.has(i) ? got++ : all.push(i); }
     else { got = Math.min(e.n, exp); all = (e.missList || []).slice(); for (let i = e.max + 1; i <= exp; i++) all.push(i); }
     const extra = have ? [...have].filter((n) => n > exp).sort((a, b) => a - b) : (e.max > exp ? [e.max] : []);
     const ex = extra.length ? ` · ${extra.length} extra above ${exp} (${extra.slice(0, 5).join(", ")}${extra.length > 5 ? ", …" : ""})` : "";
-    if (!all.length && (have || !miss)) return { text: `✓ complete ${exp}/${exp}` + ex, cls: "good", good: true };
-    return { text: `⚠ ${got}/${exp} pages – ${all.length} missing` + ex, cls: "bad", bad: true, list: all.slice(0, 10), all };
+    if (!all.length && (have || !miss)) return { text: `✓ complete ${exp}/${exp}` + ex + uv, cls: "good", good: true };
+    return { text: `⚠ ${got}/${exp} pages – ${all.length} missing` + ex + fx + uv, cls: "bad", bad: true, list: all.slice(0, 10), all };
   }
   if (miss) {
     const have = e.r ? fromRanges(e.r) : null, all = [];
@@ -404,16 +410,31 @@ async function zipPages(path, readSources) {
     const file = await zipHandles.get(path).getFile();
     const ents = await zipEntries(file);
     const names = ents.map((e) => e.name);
-    let srcId = "", srcUrl = "";
-    const se = readSources && ents.find((e) => /(^|\/)_sources\.txt$/i.test(e.name));
+    let srcId = "", srcUrl = "", foreign = [], unverified = 0;
+    const se = ents.find((e) => /(^|\/)_sources\.txt$/i.test(e.name));
     if (se) {
-      const txt = new TextDecoder().decode(await entryBytes(file, se)).slice(0, 200000);
+      const txt = new TextDecoder().decode(await entryBytes(file, se));
       // The most common book id among the page links (…pt?id=nyp.334330…&seq=…).
       const count = {};
       for (const m of txt.matchAll(/[?&;]id=([A-Za-z0-9.$:_\/-]+)/g)) count[m[1]] = (count[m[1]] || 0) + 1;
       srcId = Object.keys(count).sort((a, b) => count[b] - count[a])[0] || "";
       const um = srcId && txt.match(new RegExp("https?://\\S*[?&;]id=" + srcId.replace(/[.$]/g, "\\$&") + "\\S*"));
       srcUrl = um ? um[0] : "";
+      // Each page's line says which page (book) it came from: find pages from another book.
+      const from = new Map();
+      for (const line of txt.split(/\r?\n/)) {
+        const [fname, , pg] = line.split("\t");
+        const k = fname && pageOf(fname);
+        if (!k || !/^caption\d+\.\w+$/i.test(fname)) continue;
+        const m = (pg || "").match(/[?&;]id=([A-Za-z0-9.$:_\/-]+)/);
+        if (m) from.set(fname, m[1]);
+      }
+      for (const n of names) {
+        if (!/(^|\/)caption\d+\.\w+$/i.test(n)) continue;
+        const id = from.get(baseName(n));
+        if (!id) unverified++;
+        else if (srcId && id !== srcId) foreign.push(pageOf(n));
+      }
     }
     const nums = new Set();
     let images = 0;
@@ -422,7 +443,8 @@ async function zipPages(path, readSources) {
     let miss = 0;
     for (let i = 1; i <= max; i++) if (!nums.has(i)) { miss++; if (missList.length < 10) missList.push(i); }
     // images > distinct pages means the same page is in the ZIP more than once.
-    return { p: path, max, n: nums.size, miss, missList, r: toRanges(nums), dup: images - nums.size, srcId, srcUrl };
+    return { p: path, max, n: nums.size, miss, missList, r: toRanges(nums), dup: images - nums.size, srcId, srcUrl,
+      foreign: [...new Set(foreign)].sort((a, b) => a - b), unverified, noSources: !se };
   } catch (e) { return { p: path, err: e.message }; }
 }
 async function listZips(dir, depth = 0, out = [], prefix = "") {
@@ -623,11 +645,19 @@ async function buildRepaired(f, clicked) {
     const src = await (await dir.getFileHandle(name)).getFile();
     $("repairText").textContent = "🛠 Building the repaired ZIP…";
     const added = new Set(f.missing.filter((n) => !f.stillMissing.includes(n)));
-    const { images: imgs } = await chrome.runtime.sendMessage({ type: "repairImages", pages: [...added] });
+    const { images: imgs, tabId: repTab } = await chrome.runtime.sendMessage({ type: "repairImages", pages: [...added] });
     const items = [];
+    const ents = await zipEntries(src);
+    // Keep the old page list, minus pages being replaced; new pages get their own lines.
+    const se = ents.find((e) => /(^|\/)_sources\.txt$/i.test(e.name));
+    let srcLines = se ? new TextDecoder().decode(await entryBytes(src, se)).split(/\r?\n/).filter(Boolean) : ["file\timage url\tfound on page"];
+    const gotNew = new Set(imgs.map((im) => +im.name.slice(7)));
+    srcLines = srcLines.filter((l) => { const k = pageOf(l.split("\t")[0] || ""); return !(k && gotNew.has(k) && /^caption\d+\.\w+$/i.test(l.split("\t")[0])); });
     // Pages from the old ZIP: copied as they are (not loaded into memory).
-    for (const e of await zipEntries(src)) {
-      if (/\/$/.test(e.name)) continue;
+    for (const e of ents) {
+      if (/\/$/.test(e.name) || e === se) continue;
+      // A page from another book (or missing) that the repair loaded again is replaced.
+      if (gotNew.has(pageOf(e.name)) && /(^|\/)caption\d+\.\w+$/i.test(e.name)) continue;
       const h = new DataView(await src.slice(e.off, e.off + 30).arrayBuffer());
       const start = e.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
       items.push({ page: pageOf(e.name) || 1e9, raw: { nameBytes: e.nameBytes, data: src.slice(start, start + e.csize), crc: e.crc, csize: e.csize, usize: e.usize, method: e.method } });
@@ -640,8 +670,11 @@ async function buildRepaired(f, clicked) {
       if (im.stored) { const rec = await DB.get(im.stored); if (!rec) continue; bytes = new Uint8Array(rec.data); }
       else { const res = await fetch(im.url).catch(() => null); if (!res || !res.ok) continue; bytes = new Uint8Array(await res.arrayBuffer()); }
       have.add(n);
-      items.push({ page: n, name: `caption${n}.${sniffExt(bytes)}`, bytes });
+      const fname = `caption${n}.${sniffExt(bytes)}`;
+      items.push({ page: n, name: fname, bytes });
+      srcLines.push(`${fname}\t${im.stored ? (im.source || "(image made inside the page, blob:)") : im.url}\t${im.page || ""}`);
     }
+    items.push({ page: 2e9, name: "_sources.txt", bytes: new TextEncoder().encode(srcLines.join("\n") + "\n") });
     items.sort((a, b) => a.page - b.page);
     const zip = new ZipWriter();
     for (const it of items) it.raw ? zip.addRaw(it.raw) : zip.add(it.name, it.bytes);
@@ -667,7 +700,7 @@ async function buildRepaired(f, clicked) {
     }
     f.built = `🛠 Saved “${outName}”${removedOld ? "" : " next to the old file (kept)"}: ${st.text}` + (st.all && st.all.length ? ` – still missing ${st.all.slice(0, 15).join(", ")}${st.all.length > 15 ? ", …" : ""}` : "") + "." + removedOld;
     await chrome.storage.local.set({ fill: f });
-    await chrome.runtime.sendMessage({ type: "clear" });
+    await chrome.runtime.sendMessage({ type: "clear", tabId: repTab });
     if (f.queued) setTimeout(nextRepair, 2000);
   } catch (e) {
     $("repairText").textContent = "🛠 Could not build the repaired ZIP: " + e.message;

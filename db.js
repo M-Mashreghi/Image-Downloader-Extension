@@ -22,5 +22,6 @@ const DB = {
   },
   put(key, value) { return this.tx("readwrite", (s) => s.put(value, key)); },
   get(key) { return this.tx("readonly", (s) => s.get(key)); },
+  del(key) { return this.tx("readwrite", (s) => s.delete(key)); },
   clear() { return this.tx("readwrite", (s) => s.clear()); }
 };
