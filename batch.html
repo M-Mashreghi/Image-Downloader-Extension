@@ -45,6 +45,20 @@
       <label>Wait after the page opens <input type="number" id="wait" min="3" max="120" value="10"> s</label>
       <label>Pause between books <input type="number" id="gap" min="0" max="600" value="10"> s</label>
     </div>
+    <div id="dynBox" class="dyn">
+      <b>Dynamic speed settings</b> <span class="muted">(also used by Dynamic in the popup)</span>
+      <div class="row">
+        <label>Speed from <input type="number" id="dMin" min="10" max="2000" step="10"> to <input type="number" id="dMax" min="10" max="2000" step="10"> px/s</label>
+        <span class="muted">Slow = 120, Normal = 300, Fast = 700</span>
+      </div>
+      <div class="row">
+        <label>Keep one speed for <input type="number" id="dRunMin" min="0.5" max="120" step="0.5"> to <input type="number" id="dRunMax" min="0.5" max="120" step="0.5"> s</label>
+      </div>
+      <div class="row">
+        <label>Stop now and then: <input type="number" id="dStopPct" min="0" max="100" step="5"> % of the time, for <input type="number" id="dStopMin" min="0" max="120" step="0.5"> to <input type="number" id="dStopMax" min="0" max="120" step="0.5"> s</label>
+      </div>
+      <div class="row"><button id="dReset" class="small2">Reset to default</button></div>
+    </div>
   </section>
 
   <section class="card">

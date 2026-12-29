@@ -65,7 +65,10 @@ function renderPick() {
       savePicked(); updateSelCount();
     });
     const num = document.createElement("span"); num.className = "num"; num.textContent = row;
-    const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = nameOf(r);
+    // The name is a link: click it to open the book on the site (in a new tab).
+    const nm = document.createElement("a"); nm.className = "nm"; nm.textContent = nameOf(r);
+    nm.href = r[6]; nm.target = "_blank"; nm.rel = "noopener"; nm.title = "Open this book on the site";
+    nm.addEventListener("click", (e) => e.stopPropagation());
     const pri = document.createElement("span"); pri.className = "tag"; pri.textContent = "P" + r[0];
     l.append(cb, num, nm, pri);
     if (doneKeys.includes(r[3])) {
@@ -98,7 +101,7 @@ async function refreshCounts() {
   $("mCount").textContent = MOODYS_ROWS.length;
 }
 
-const LABEL = { queued: "waiting", loading: "opening…", waiting: "loading…", scrolling: "scrolling…", saving: "saving ZIP…", done: "✓ saved", failed: "✗ failed", skipped: "skipped" };
+const LABEL = { incomplete: "⚠ incomplete", queued: "waiting", loading: "opening…", waiting: "loading…", scrolling: "scrolling…", saving: "saving ZIP…", done: "✓ saved", failed: "✗ failed", skipped: "skipped" };
 
 function render(b) {
   const list = $("items");
@@ -111,7 +114,8 @@ function render(b) {
     return;
   }
   const c = (st) => b.items.filter((i) => i.status === st).length;
-  const state = b.running ? "Running" : b.finished ? "Finished" : "Paused";
+  const inc = b.items.find((i) => i.status === "incomplete");
+  const state = b.running ? "Running" : b.finished ? "Finished" : inc ? "⚠ Stopped – a book did not load completely (" + inc.error + "). Change the settings if you like and press Start to redo it from page 1. Status" : "Paused";
   $("summary").textContent = `${state} – ${c("done")} saved, ${c("failed")} failed, ${b.items.length - c("done") - c("failed")} left of ${b.items.length}.`;
   list.innerHTML = "";
   b.items.forEach((it, i) => {
@@ -120,7 +124,10 @@ function render(b) {
     const st = document.createElement("span");
     st.className = "st";
     st.textContent = LABEL[it.status] || it.status;
-    li.append(st, " " + (it.name || it.url));
+    const a = document.createElement("a");
+    a.href = it.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = it.name || it.url;
+    li.append(st, " ", a);
+    if (it.pages) { const pg = document.createElement("span"); pg.className = "pg"; pg.textContent = " (" + it.pages + ")"; li.append(pg); }
     if (it.error) { const e = document.createElement("span"); e.className = "err"; e.textContent = " – " + it.error; li.append(e); }
     if (it.file) li.title = it.file;
     list.append(li);
@@ -137,6 +144,8 @@ async function load() {
   if (s.batchSettings) {
     $("speed").value = s.batchSettings.speed; $("wait").value = s.batchSettings.wait; $("gap").value = s.batchSettings.gap;
   }
+  if (location.hash === "#dynamic") $("speed").value = "dynamic";
+  showDyn();
   render(s.batch);
 }
 
@@ -176,3 +185,23 @@ chrome.storage.onChanged.addListener(async (ch) => {
   if (ch.batch || ch.batchDone) render((await chrome.storage.local.get({ batch: null })).batch);
 });
 load();
+
+// ---- Dynamic speed settings ----
+const DYN_DEFAULT = { min: 100, max: 330, runMin: 3, runMax: 9, stopPct: 20, stopMin: 1, stopMax: 3.5 };
+const DYN_FIELDS = { min: "dMin", max: "dMax", runMin: "dRunMin", runMax: "dRunMax", stopPct: "dStopPct", stopMin: "dStopMin", stopMax: "dStopMax" };
+function showDyn() { $("dynBox").classList.toggle("show", $("speed").value === "dynamic"); }
+function fillDyn(c) { for (const [k, id] of Object.entries(DYN_FIELDS)) $(id).value = c[k]; }
+function readDyn() {
+  const c = {};
+  for (const [k, id] of Object.entries(DYN_FIELDS)) { const v = parseFloat($(id).value); c[k] = isNaN(v) ? DYN_DEFAULT[k] : v; }
+  if (c.max < c.min) [c.min, c.max] = [c.max, c.min];
+  if (c.runMax < c.runMin) [c.runMin, c.runMax] = [c.runMax, c.runMin];
+  if (c.stopMax < c.stopMin) [c.stopMin, c.stopMax] = [c.stopMax, c.stopMin];
+  c.stopPct = Math.min(100, Math.max(0, c.stopPct));
+  return c;
+}
+chrome.storage.local.get({ dynamicCfg: DYN_DEFAULT }).then((st) => { fillDyn({ ...DYN_DEFAULT, ...st.dynamicCfg }); showDyn(); });
+for (const id of Object.values(DYN_FIELDS)) $(id).addEventListener("change", () => chrome.storage.local.set({ dynamicCfg: readDyn() }));
+$("dReset").addEventListener("click", () => { fillDyn(DYN_DEFAULT); chrome.storage.local.set({ dynamicCfg: DYN_DEFAULT }); });
+$("speed").addEventListener("change", showDyn);
+if (location.hash === "#dynamic") { $("speed").value = "dynamic"; showDyn(); }

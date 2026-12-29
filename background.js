@@ -59,6 +59,17 @@ function isImageUrl(url) {
   return typeof url === "string" && /^(https?:|data:image\/)/i.test(url) && url.length < 2_000_000;
 }
 
+// Compare the pages collected (images named captionN) with the book's page count.
+function pageCheck(expected) {
+  expected = +expected || 0;
+  const have = new Set();
+  for (const i of images) { const m = (i.name || "").match(/^caption(\d+)$/); if (m) have.add(+m[1]); }
+  const got = expected ? [...have].filter((n) => n >= 1 && n <= expected).length : have.size;
+  const missing = [];
+  for (let n = 1; n <= expected && missing.length < 10; n++) if (!have.has(n)) missing.push(n);
+  return { expected, got, missing, incomplete: expected > 0 && got < expected };
+}
+
 function tabAllowed(tabId) { return onlyTabId == null || tabId === onlyTabId; }
 
 function addImages(items, page, tabId) {
@@ -151,7 +162,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(state());
         break;
       case "autoFinish": {
-        if (sender.tab && await batchOwns(sender.tab.id)) { await batchSave(sender.tab.id, msg); sendResponse({ ok: true }); break; }
+        if (sender.tab && await batchOwns(sender.tab.id)) { sendResponse(await batchSave(sender.tab.id, msg)); break; }
+        const chk = pageCheck(msg.expected);
+        if (chk.incomplete) { sendResponse(chk); break; }
         // Auto-scroll reached the end: build + save the ZIP in a background tab,
         // which then closes the page that was scrolled.
         const { skipSmall } = await chrome.storage.local.get({ skipSmall: false });

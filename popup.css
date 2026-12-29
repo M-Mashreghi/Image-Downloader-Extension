@@ -33,3 +33,5 @@ select { flex: 1; padding: 6px; border-radius: 6px; border: 1px solid var(--line
 .name input { display: block; width: 100%; margin-top: 4px; padding: 7px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; }
 .name input:focus { outline: 2px solid var(--blue); border-color: transparent; }
 .linkbtn { display: block; width: 100%; margin: 4px 0 10px; font-weight: 600; text-align: left; }
+.dynlink { display: none; color: var(--blue); margin: 4px 0 0; }
+.dynlink.show { display: inline-block; }

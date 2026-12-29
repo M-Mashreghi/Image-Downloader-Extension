@@ -113,11 +113,23 @@ async function startScroll(tabId) {
 async function batchSave(tabId, msg) {
   const b = await getBatch();
   const it = b.items[b.idx];
+  const chk = pageCheck(msg.expected);
+  if (chk.incomplete) {
+    // Not every page loaded (often the server started refusing): don't save,
+    // stop the batch and wait. Start redoes this same book from page 1.
+    it.status = "incomplete";
+    it.error = `only ${chk.got} of ${chk.expected} pages loaded` + (chk.missing.length ? ` (missing ${chk.missing.join(", ")}${chk.got + chk.missing.length < chk.expected ? ", …" : ""})` : "");
+    b.running = false;
+    await putBatch(b);
+    return { ...chk, batch: true };
+  }
+  it.pages = chk.expected ? `${chk.got}/${chk.expected} pages` : `${chk.got} pages (total not known)`;
   await setItem(b, { status: "saving" });
   const { skipSmall } = await chrome.storage.local.get({ skipSmall: false });
   const q = new URLSearchParams({ skipSmall: skipSmall ? "1" : "0", auto: "1", batch: "1",
     title: msg.title || "", name: it.name || "" });
   chrome.tabs.create({ url: chrome.runtime.getURL("download.html?" + q), active: false });
+  return { ok: true };
 }
 
 // download.html reports back when the ZIP is written (or failed).

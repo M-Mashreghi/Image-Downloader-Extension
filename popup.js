@@ -95,3 +95,8 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => {
 });
 
 $("batchBtn").addEventListener("click", () => { chrome.tabs.create({ url: chrome.runtime.getURL("batch.html") }); window.close(); });
+
+function showDynLink() { $("dynLink").classList.toggle("show", $("speed").value === "dynamic"); }
+$("speed").addEventListener("change", showDynLink);
+setTimeout(showDynLink, 100);
+$("dynLink").addEventListener("click", (e) => { e.preventDefault(); chrome.tabs.create({ url: chrome.runtime.getURL("batch.html#dynamic") }); window.close(); });

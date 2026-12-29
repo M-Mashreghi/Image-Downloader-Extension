@@ -287,7 +287,8 @@
     if (!targets.length) return { ok: false, error: "Nothing to scroll on this page." };
     const speed = SPEEDS[speedName] || SPEEDS.normal;
     auto = { targets, i: 0, speedName, step: speed / 10, lastPos: -1, stuckSince: Date.now(), carry: 0, finish: false, zipName: zipName || "",
-      dynamic: speedName === "dynamic", phaseEnd: 0, paused: false, siteWait: false };
+      dynamic: speedName === "dynamic", phaseEnd: 0, paused: false, siteWait: false, dyn: null };
+    chrome.storage.local.get({ dynamicCfg: null }).then((st) => { if (auto && st.dynamicCfg) auto.dyn = st.dynamicCfg; });
     if (forceFinish) auto.finish = true;   // batch crawl always downloads at the end
     else chrome.storage.local.get({ autoFinish: false }).then((st) => { if (auto) auto.finish = st.autoFinish; });
     auto.badge = makeBadge(speedName);
@@ -309,15 +310,33 @@
 
   // "Dynamic": keep changing the pace – a few seconds at one speed (between slow
   // and normal), now and then a short stop – instead of one fixed speed.
+  const DYN_DEFAULT = { min: 100, max: 330, runMin: 3, runMax: 9, stopPct: 20, stopMin: 1, stopMax: 3.5 };
+  const rnd = (a, b) => a + Math.random() * Math.max(0, b - a);
   function nextPhase(now) {
-    if (Math.random() < 0.2) {
+    const c = { ...DYN_DEFAULT, ...(auto.dyn || {}) };
+    if (Math.random() * 100 < c.stopPct) {
       auto.paused = true;
-      auto.phaseEnd = now + 1000 + Math.random() * 2500;
+      auto.phaseEnd = now + rnd(c.stopMin, c.stopMax) * 1000;
     } else {
       auto.paused = false;
-      auto.step = (100 + Math.random() * 230) / 10;
-      auto.phaseEnd = now + 3000 + Math.random() * 6000;
+      auto.step = rnd(c.min, c.max) / 10;
+      auto.phaseEnd = now + rnd(c.runMin, c.runMax) * 1000;
     }
+  }
+
+  // How many pages the book has. HathiTrust writes it into the page
+  // (HT.params.totalSeq = 842); otherwise use the highest "captionN" on the page.
+  function totalPages() {
+    for (const sc of document.scripts) {
+      const m = (sc.textContent || "").match(/HT\.params\.totalSeq\s*=\s*(\d+)/);
+      if (m) return +m[1];
+    }
+    let max = 0;
+    for (const el of document.querySelectorAll('[aria-labelledby^="caption"]')) {
+      const m = el.getAttribute("aria-labelledby").match(/^caption(\d+)$/);
+      if (m) max = Math.max(max, +m[1]);
+    }
+    return max;
   }
 
   // The site is showing a "checking your browser" / rate-limit page: don't push on, just wait.
@@ -361,7 +380,14 @@
       auto.badge = null;
       stopAuto();
       if (b) { b.textContent = "⬇ Reached the end – downloading ZIP…"; b.style.background = "#16a34a"; }
-      chrome.runtime.sendMessage({ type: "autoFinish", title: document.title, name: zipName }).catch(() => {});
+      chrome.runtime.sendMessage({ type: "autoFinish", title: document.title, name: zipName, expected: totalPages() })
+        .then((r) => {
+          if (!b || !r || !r.incomplete) return;
+          // Pages are missing (e.g. the site stopped sending them): nothing is saved.
+          b.textContent = `⚠ Only ${r.got} of ${r.expected} pages loaded – NOT saved. ` +
+            (r.batch ? "Batch stopped: change the settings and press Start to redo this book from page 1." : "Try again more slowly.");
+          b.style.background = "#dc2626";
+        }).catch(() => {});
       return;
     }
     if (stuck > 10000) stopAuto("Reached the end");

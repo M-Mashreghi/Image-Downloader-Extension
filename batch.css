@@ -33,3 +33,11 @@ button.small2 { flex: 0 0 auto; padding: 5px 10px; font-size: 12px; font-weight:
 .muted { color: var(--muted); font-size: 12px; }
 .pick .unmark { border: none; background: none; color: inherit; padding: 0 0 0 6px; font-size: 11px; cursor: pointer; flex: none; }
 .pick .unmark:hover { color: #dc2626; }
+.dyn { display: none; border-top: 1px solid var(--line); margin-top: 6px; padding-top: 10px; }
+.dyn.show { display: block; }
+.dyn b { font-size: 13px; }
+.dyn .row { margin-top: 8px; }
+.pick a.nm, #items a { color: inherit; text-decoration: none; }
+.pick a.nm:hover, #items a:hover { color: var(--blue); text-decoration: underline; }
+li.incomplete .st { color: #dc2626; }
+li .pg { color: var(--muted); }
