@@ -54,10 +54,10 @@ function shownRows() {
     .filter(({ r }) => pr.includes(r[0]))
     .filter(({ r, row }) => !q || (nameOf(r) + " " + r[4] + " " + row).toLowerCase().includes(q));
 }
-function copyName(text) {
-  navigator.clipboard.writeText(text).then(() => toast("Name copied ✓")).catch(() => {
+function copyName(text, msg = "Name copied ✓") {
+  navigator.clipboard.writeText(text).then(() => toast(msg)).catch(() => {
     const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select();
-    try { document.execCommand("copy"); toast("Name copied ✓"); } catch {} t.remove();
+    try { document.execCommand("copy"); toast(msg); } catch {} t.remove();
   });
 }
 let toastTimer;
@@ -99,8 +99,9 @@ function renderPick() {
     if (folderHave[r[3]]) {
       const f = document.createElement("span"); f.className = "tag folder";
       const n = folderHave[r[3]].length;
-      f.textContent = "📁 in folder" + (n > 1 ? " ×" + n : "");
-      f.title = folderHave[r[3]].join("\n");
+      f.textContent = "📁 in folder ×" + n;
+      f.title = "Click to open the file or its folder\n" + folderHave[r[3]].join("\n");
+      f.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); fileMenu(f, folderHave[r[3]]); });
       const x = document.createElement("button"); x.className = "unmark"; x.textContent = "✕"; x.title = "Remove the folder mark";
       x.addEventListener("click", async (e) => {
         e.preventDefault(); e.stopPropagation();
@@ -293,7 +294,8 @@ function matchFiles(fileNames) {
   for (const b of books) b.n = norm(b.name);
   const have = {}, unmatched = [];
   for (const f of fileNames) {
-    const low = f.toLowerCase(), n = norm(f);
+    const base = f.split("/").pop();
+    const low = base.toLowerCase(), n = norm(base);
     // 1) the HathiTrust id is in the file name; 2) same name; 3) a shortened name that fits only one book.
     let hit = books.filter((b) => b.id && low.includes(b.id));
     if (!hit.length && n) hit = books.filter((b) => b.n && b.n === n);
@@ -304,10 +306,10 @@ function matchFiles(fileNames) {
   return { have, unmatched };
 }
 
-async function listZips(dir, depth = 0, out = []) {
+async function listZips(dir, depth = 0, out = [], prefix = "") {
   for await (const [name, h] of dir.entries()) {
-    if (h.kind === "file" && /\.zip$/i.test(name)) out.push(name);
-    else if (h.kind === "directory" && depth < 2) await listZips(h, depth + 1, out);
+    if (h.kind === "file" && /\.zip$/i.test(name)) out.push(prefix + name);
+    else if (h.kind === "directory" && depth < 2) await listZips(h, depth + 1, out, prefix + name + "/");
   }
   return out;
 }
@@ -352,3 +354,45 @@ $("folderForget").addEventListener("click", async () => {
   await chrome.storage.local.set({ folderHave: {}, folderInfo: null });
   showFolder();
 });
+
+// ---- Click "📁 in folder": open the file, or show it in its folder ----
+// Chrome can only open/show files it downloaded itself (they are in its download list).
+const baseName = (p) => p.split("/").pop();
+async function findDownload(path) {
+  const name = baseName(path);
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const items = await chrome.downloads.search({ filenameRegex: "(^|[\\\\/])" + esc + "$", exists: true, state: "complete" }).catch(() => []);
+  const { folderInfo } = await chrome.storage.local.get({ folderInfo: null });
+  const dir = folderInfo ? folderInfo.folder : "";
+  return items.find((d) => dir && d.filename.split(/[\\/]/).includes(dir)) || items[0] || null;
+}
+function closeMenu() { const m = document.getElementById("fileMenu"); if (m) m.remove(); }
+document.addEventListener("click", (e) => { if (!e.target.closest("#fileMenu")) closeMenu(); });
+async function fileMenu(anchor, paths) {
+  closeMenu();
+  const m = document.createElement("div"); m.id = "fileMenu";
+  const { folderInfo } = await chrome.storage.local.get({ folderInfo: null });
+  for (const p of paths) {
+    const row = document.createElement("div"); row.className = "fm-row";
+    const nm = document.createElement("div"); nm.className = "fm-name"; nm.textContent = baseName(p);
+    nm.title = (folderInfo ? folderInfo.folder + "/" : "") + p;
+    const d = await findDownload(p);
+    const show = document.createElement("button"); show.textContent = "📂 Open location";
+    const open = document.createElement("button"); open.textContent = "📄 Open file";
+    if (d) {
+      show.addEventListener("click", () => { chrome.downloads.show(d.id); closeMenu(); });
+      open.addEventListener("click", () => { chrome.downloads.open(d.id); closeMenu(); });
+    } else {
+      const where = (folderInfo ? folderInfo.folder + "/" : "") + p.split("/").slice(0, -1).join("/");
+      const note = () => { copyName(baseName(p), "Chrome didn't download this file, so it can't open it. Name copied – it's in “" + where.replace(/\/$/, "") + "”"); closeMenu(); };
+      show.addEventListener("click", note); open.addEventListener("click", note);
+      nm.textContent += "  (not in Chrome's download list)";
+    }
+    row.append(nm, show, open);
+    m.append(row);
+  }
+  document.body.append(m);
+  const r = anchor.getBoundingClientRect();
+  m.style.top = (window.scrollY + r.bottom + 4) + "px";
+  m.style.left = Math.max(8, window.scrollX + r.right - m.offsetWidth) + "px";
+}
